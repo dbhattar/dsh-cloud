@@ -34,6 +34,7 @@ export function loadConfig(env = process.env) {
     // What the workspace is called on screen where the harness would say "DSH Local Build".
     workspaceName: (env.WORKSPACE_NAME || 'Workspace').slice(0, 40),
     sandboxPort: 3080,
+    channelSpike: env.CHANNEL_SPIKE === '1', // spike only (docs/research-chat-delivery.md): enables POST /gw/api/channel-spike. Off by default.
     idleSeconds: int('IDLE_SECONDS', 1800),
     reapIntervalSeconds: int('REAP_INTERVAL_SECONDS', 30),
     startTimeoutSeconds: int('START_TIMEOUT_SECONDS', 90),

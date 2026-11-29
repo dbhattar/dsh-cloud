@@ -8,6 +8,7 @@ import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
 import { FEEDBACK_KINDS, WEB_DIST, appShellPage, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
+import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
 
 const COOKIE = 'gw_session';
@@ -73,6 +74,8 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
   }
   const json = (res, status, obj) => send(res, status, JSON.stringify(obj), { 'content-type': 'application/json' });
 
+  const channel = new ChannelClient({ manager, cfg, log });
+  const channelBusy = new Set(); // user ids with a spike message in flight
   const handleAdmin = createAdminHandler({ store, cfg, manager, audit, policies, mail, userOf, clientIp, send, json, sessionToken: (req) => parseCookies(req.headers.cookie)[COOKIE], readJson, log });
 
   /** A small JSON request body (the admin actions); rejects with status 400 when it is not JSON. */
@@ -407,6 +410,22 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       manager.touch(user.id);
       manager.ensure(user.id, { explicit: true }).catch(() => {}); // outcome is reported through /gw/api/status
       return json(res, 202, manager.status(user.id));
+    }
+    // Spike, off unless CHANNEL_SPIKE=1: what an inbound chat message would do after the sender was matched to this account.
+    if (path === '/gw/api/channel-spike' && req.method === 'POST' && cfg.channelSpike) {
+      if (channelBusy.has(user.id)) return json(res, 429, { error: 'a channel message is already running for this account' });
+      const body = await readJson(req);
+      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 2000) return json(res, 400, { error: 'text is required (at most 2000 characters)' });
+      channelBusy.add(user.id);
+      try {
+        const out = await channel.send(user.id, body.text, { sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined, approve: async () => (body.approve === 'allowed-once' ? 'allowed-once' : 'rejected'), timeoutMs: Math.min(Number(body.timeoutMs) || 60000, 300000) });
+        return json(res, 200, out);
+      } catch (e) {
+        log(`channel spike failed user=${user.id}: ${e.message}`);
+        return json(res, 502, { error: e.message });
+      } finally {
+        channelBusy.delete(user.id);
+      }
     }
     if (path === '/gw/api/stop' && req.method === 'POST') {
       // ?hold=1 (the app's Stop button): stay stopped until the user starts it again, instead of waking on the next request.
