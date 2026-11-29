@@ -68,6 +68,7 @@ services:
       RUNNER_SECRET: ${RUNNER_SECRET:?set RUNNER_SECRET in .env (see .env.example)}
       IDLE_SECONDS: ${IDLE_SECONDS:-1800}
       REAP_INTERVAL_SECONDS: ${REAP_INTERVAL_SECONDS:-30}
+      CHANNEL_SPIKE: ${CHANNEL_SPIKE:-} # spike only (docs/research-chat-delivery.md): 1 enables POST /gw/api/channel-spike; leave empty in production
       # Crash watchdog: restart a sandbox that exits on its own within seconds; hold it after repeated exits (see docs/plan-phase-5.md).
       WATCHDOG_SECONDS: ${WATCHDOG_SECONDS:-5}
       CRASH_MAX_RESTARTS: ${CRASH_MAX_RESTARTS:-3}

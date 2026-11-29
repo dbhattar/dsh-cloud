@@ -1,0 +1,10 @@
+- id: agent-default-model
+  config: { provider: openrouter, model: "openrouter/free" }
+- id: llm-pi-ai
+  config:
+    providers:
+      openrouter:
+        apiKeyEnv: LLM_PROXY_TOKEN
+        baseURL: "http://spk-llm:9000/v1"
+        models:
+          - id: "openrouter/free"
