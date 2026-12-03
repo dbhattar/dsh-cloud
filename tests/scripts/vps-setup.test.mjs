@@ -111,19 +111,54 @@ test('daemon: Docker is restarted only with --yes, because a restart stops every
   assert.doesNotMatch(withYes.stderr, /NOT restarted/);
 });
 
-test('firewall: the sandbox pool is denied FIRST, then SSH on the real port, 80 and 443 are allowed, and ufw is enabled last', () => {
-  const w = world({ stubs: ssh2222 });
+// ufw 0.36.2 (Ubuntu 24.04): `ufw insert 1 ...` on an EMPTY rule list fails with "ERROR: Invalid position '1'" (found on a real VPS, 2026-12-03),
+// so the first rule must be added plainly; `ufw show added` prints "(None)" for an empty list and one `ufw ...` line per rule otherwise.
+const ufwEmpty = { ufw: `[ "$1 $2" = "show added" ] && { echo "Added user rules (see 'ufw status' for running firewall):"; echo "(None)"; }; exit 0` };
+const ufwWithRules = { ufw: `[ "$1 $2" = "show added" ] && { echo "Added user rules (see 'ufw status' for running firewall):"; echo "ufw allow 22/tcp comment 'ssh'"; echo "ufw allow 443/tcp"; }; exit 0` };
+const ufwNeedsRoot = { ufw: 'echo "ERROR: You need to be root to run this script" >&2; exit 1' };
+const firewallCmds = (w) => {
   const r = w.run(['--only', 'firewall']);
   assert.equal(r.status, 0, r.stderr);
-  const cmds = r.stdout.split('\n').filter((l) => l.includes('would run: ufw')).map((l) => l.replace('    would run: ufw ', ''));
+  return r.stdout.split('\n').filter((l) => l.includes('would run: ufw')).map((l) => l.replace('    would run: ufw ', ''));
+};
+
+test('firewall: the sandbox pool is denied FIRST, then SSH on the real port, 80 and 443 are allowed, and ufw is enabled last', () => {
+  const cmds = firewallCmds(world({ stubs: { ...ssh2222, ...ufwEmpty } }));
   assert.match(cmds[0], /^default deny incoming/);
-  const deny = cmds.findIndex((c) => /^insert 1 deny from 10\.200\.0\.0\/14/.test(c));
+  const deny = cmds.findIndex((c) => /^deny from 10\.200\.0\.0\/14/.test(c));
   const firstAllow = cmds.findIndex((c) => /^allow /.test(c));
-  assert.ok(deny >= 0 && deny < firstAllow, 'the deny is inserted at position 1, before any allow');
+  assert.ok(deny >= 0 && deny < firstAllow, 'the deny is the first rule, before any allow');
   for (const want of ['allow 2222/tcp', 'allow 80/tcp', 'allow 443/tcp', 'allow 443/udp']) assert.ok(cmds.some((c) => c.startsWith(want)), want);
   assert.ok(!cmds.some((c) => /allow 22\/tcp/.test(c)), 'not the default port when sshd is on another');
   assert.match(cmds.at(-1), /^--force enable/);
   assert.ok(!cmds.some((c) => /reset/.test(c)), 'existing rules are not reset');
+});
+
+test('firewall: on an EMPTY rule list the first rule is added plainly, never with `insert 1` (ufw refuses: "Invalid position \'1\'")', () => {
+  for (const [what, stubs] of [['an empty list', ufwEmpty], ['ufw answering with an error (not root)', ufwNeedsRoot]]) {
+    const cmds = firewallCmds(world({ stubs: { ...ssh2222, ...stubs } }));
+    assert.ok(cmds.some((c) => /^deny from 10\.200\.0\.0\/14 comment/.test(c)), `${what}: a plain deny`);
+    assert.ok(!cmds.some((c) => /^insert /.test(c)), `${what}: no insert`);
+  }
+});
+
+test('firewall: when rules already exist the deny is inserted at position 1, so a re-run keeps it first', () => {
+  const cmds = firewallCmds(world({ stubs: { ...ssh2222, ...ufwWithRules } }));
+  const deny = cmds.findIndex((c) => /^insert 1 deny from 10\.200\.0\.0\/14/.test(c));
+  const firstAllow = cmds.findIndex((c) => /^allow /.test(c));
+  assert.ok(deny >= 0 && deny < firstAllow, 'inserted at position 1, before any allow');
+  assert.ok(!cmds.some((c) => /^deny from /.test(c)), 'not also added at the end');
+});
+
+test('firewall: the pool given with --docker-pool is the one denied, whether the first rule is added or inserted', () => {
+  for (const [what, stubs, re] of [['empty list', ufwEmpty, /^deny from 172\.28\.0\.0\/14 comment/], ['existing rules', ufwWithRules, /^insert 1 deny from 172\.28\.0\.0\/14 comment/]]) {
+    const w = world({ stubs: { ...ssh2222, ...stubs } });
+    const r = w.run(['--only', 'firewall', '--docker-pool', '172.28.0.0/14']);
+    assert.equal(r.status, 0, r.stderr);
+    const cmds = r.stdout.split('\n').filter((l) => l.includes('would run: ufw')).map((l) => l.replace('    would run: ufw ', ''));
+    assert.ok(cmds.some((c) => re.test(c)), what);
+    assert.ok(!cmds.some((c) => /10\.200\.0\.0/.test(c)), `${what}: the default pool is not used`);
+  }
 });
 
 test('upgrades: security updates install, Docker, containerd and runsc are never upgraded unattended, and nothing reboots', () => {
