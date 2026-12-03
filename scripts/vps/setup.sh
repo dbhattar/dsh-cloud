@@ -250,7 +250,14 @@ phase_firewall() {
   # the host itself (SSH on the bridge address, anything listening on 0.0.0.0).
   run ufw default deny incoming
   run ufw default allow outgoing
-  run ufw insert 1 deny from "$DOCKER_POOL" comment 'dsh-cloud: sandboxes may not reach this host'
+  # `ufw insert 1` is refused on an empty rule list ("ERROR: Invalid position '1'", seen on a fresh Ubuntu 24.04, ufw 0.36.2, and it stopped this
+  # script): the first rule is added plainly, which makes it rule 1, and later runs insert it at the top (an identical rule is skipped).
+  fw_rules="$( { have ufw && ufw show added 2>/dev/null; } | grep -c '^ufw ' || true)"
+  if [ "${fw_rules:-0}" -gt 0 ]; then
+    run ufw insert 1 deny from "$DOCKER_POOL" comment 'dsh-cloud: sandboxes may not reach this host'
+  else
+    run ufw deny from "$DOCKER_POOL" comment 'dsh-cloud: sandboxes may not reach this host'
+  fi
   run ufw allow "$port/tcp" comment 'ssh'
   run ufw allow 80/tcp comment 'http (certificate challenge, redirect)'
   run ufw allow 443/tcp comment 'https'
