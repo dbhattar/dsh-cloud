@@ -1,6 +1,6 @@
 # Setting up a VPS
 
-Written 2026-11-28. `scripts/vps/setup.sh` prepares a fresh server; this page says how to use it and, as plainly as the rest of these documents, what has and has not been checked. Read [production-config.md](production-config.md) (what the stack needs) and the pipeline checklist at the end of [security-review.md](security-review.md) first.
+For the whole first deployment, in order, see [deploy-first-vps.md](deploy-first-vps.md). Written 2026-11-28. `scripts/vps/setup.sh` prepares a fresh server; this page says how to use it and, as plainly as the rest of these documents, what has and has not been checked. Read [production-config.md](production-config.md) (what the stack needs) and the pipeline checklist at the end of [security-review.md](security-review.md) first.
 
 ## What you need
 
