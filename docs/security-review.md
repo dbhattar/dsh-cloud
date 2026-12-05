@@ -197,6 +197,8 @@ The pipeline must not repeat the problems above. These come from the infrastruct
 12. DNS records before the first start; time sync on; disk and certificate-expiry alerts; an external uptime check on `/gw/healthz`; alerts on service restarts, the token budget and failed-login rates (`scripts/audit.sh`).
 13. First run: `ALLOW_SIGNUP=false`, an admin created with `scripts/make-admin.sh`, `EGRESS_ALLOW_HOSTS` set, a provider-side spend cap plus `GLOBAL_DAILY_TOKEN_BUDGET`, and a written retention statement (audit rows 90 days; backups and logs also hold personal data).
 
+**Status of this checklist, 2026-12-04:** items 1 to 7 are built in [deploy-pipeline.md](deploy-pipeline.md) (a deploy job in `.github/workflows/images.yml` behind the `production` environment, the forced-command script `scripts/vps/deploy.sh`, the deploy key phase of `setup.sh`, `scripts/smoke.sh`), each with tests; item 6's forward-compatible migrations are enforced by `tests/gateway/schema-additive.test.mjs`. The smoke test checks health, redirect, HSTS and the WebSocket refusal, but does **not** start a workspace (item 7's third part). Items 8 to 13 are the server side, in [vps-setup.md](vps-setup.md) and [deploy-first-vps.md](deploy-first-vps.md). **None of it has run on GitHub or a real server yet.**
+
 ## What was checked and found sound
 
 - **Secrets and history:** no secret-shaped string anywhere in the git history (checked by pattern; none printed), no tracked `.env`, key or backup file, `.env.example` has empty values, required secrets fail closed (`${VAR:?}` and startup checks), the Mailgun key is not enumerable and never logged, `.env` and `backups/` cannot reach a build context (each build context is a subdirectory).

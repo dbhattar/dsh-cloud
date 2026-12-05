@@ -179,7 +179,7 @@ docker inspect dsh-sbx-1 -f '{{.HostConfig.Runtime}}'          # runsc
 3. **Apply a `.env` change:** `$DC up -d --no-build` recreates only what changed.
 4. **Backups, encrypted, off the server.**
    - On your laptop: `age-keygen -o dsh-backup-key.txt` (keep this **private key** in your password manager and **off the server**). It prints a public key starting `age1`.
-   - On the server: `scripts/backup.sh --encrypt-to age1...` once, and note that its restore check passes.
+   - On the server: `scripts/backup.sh --encrypt-to age1...` once, and note that its restore check passes. Also keep the public key in `.env` as `DSH_BACKUP_RECIPIENT=age1...`: the deploy pipeline uses it to back up before every release.
    - Daily at 03:00: `crontab -e` and add `0 3 * * * cd /opt/dsh-cloud && scripts/backup.sh --encrypt-to age1... --keep-days 30`.
    - Copy the files off the server regularly, for example from your laptop: `scp 'dsh@<VPS_IP>:dsh-backups/*.tar.age' ~/dsh-backups-vps/`. A backup that only lives on the server is lost with it. Try a restore (`scripts/restore.sh --check` with the key) on a machine that is not the server.
 5. **Second factor.** dsh-cloud has none of its own: sign-in is email and password (10 characters or more, rate limited, invite-only). It is listed as not done in [plan-phase-5.md](plan-phase-5.md) (item 29), with the question of whether admins need one before the panel is on the internet. Until then use a long unique password for the admin account, keep sign-ups off, and turn on 2FA or passkeys where it matters most: your **GitHub** account (it builds and publishes the images), the **VPS provider** console (it can reset the server) and your **domain registrar**. For SSH the key is the factor: give it a passphrase.
@@ -187,7 +187,9 @@ docker inspect dsh-sbx-1 -f '{{.HostConfig.Runtime}}'          # runsc
 7. Optional: email for password resets ([email.md](email.md)).
 8. Watch it: `scripts/audit.sh` for failed logins and refused requests; `scripts/usage.sh` for tokens; `df -h` for disk.
 
-## 12. Updating and rolling back (by hand, until the pipeline exists)
+## 12. Updating and rolling back
+
+**The usual way is the pipeline** ([deploy-pipeline.md](deploy-pipeline.md)): once it is set up, pushing a release tag builds the images, waits for your approval, deploys with a backup and an automatic rollback, and smoke-tests the site. Set it up after the first deployment above works. By hand, the same steps look like this.
 
 Update: run the **images** workflow again (step 2), then on the server:
 
@@ -226,4 +228,4 @@ When a step does not match what it says you will see, **stop and send me the ste
 
 ## After this works
 
-The automatic version replaces the by-hand parts: a deploy workflow that runs after the image build, waits for your approval in a GitHub Environment, connects with a locked-down SSH key whose only command is a deploy script (backup, `pull`, `up -d --no-build`, smoke test, roll back on failure). The design and the checklist it must meet are in [security-review.md](security-review.md) ("Deployment pipeline and VPS requirements") and need steps 7 to 10 here to have worked first.
+The by-hand parts are automated by the pipeline in [deploy-pipeline.md](deploy-pipeline.md): a deploy job that runs after the image build, waits for your approval in a GitHub Environment, connects with an SSH key that can run one command, and takes the backup, pulls, starts, health-checks and, if needed, rolls back for you, then smoke-tests the site from outside. It needs steps 7 to 11 here to have worked first, and `DSH_IMAGE_PREFIX` and `DSH_BACKUP_RECIPIENT` in the server's `.env` (the pipeline's setup step adds them).
