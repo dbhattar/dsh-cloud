@@ -18,7 +18,7 @@ scripts/vps/setup.sh --dry-run --domain cloud.example.com --ssh-key-file ~/deplo
 sudo scripts/vps/setup.sh --domain cloud.example.com --ssh-key-file ~/deploy_key.pub
 ```
 
-The phases run in this order, and `--only` and `--skip` pick some of them: `preflight`, `packages`, `docker`, `gvisor`, `daemon`, `firewall`, `upgrades`, `user`, `ssh`, `env`, `verify`. It is safe to run again: each phase checks before it acts, a file it changes is backed up beside itself (`.dsh-bak-<time>`), and an existing `.env` is never overwritten.
+The phases run in this order, and `--only` and `--skip` pick some of them: `preflight`, `packages`, `docker`, `gvisor`, `daemon`, `firewall`, `upgrades`, `user`, `deploy`, `ssh`, `env`, `verify`. It is safe to run again: each phase checks before it acts, a file it changes is backed up beside itself (`.dsh-bak-<time>`), and an existing `.env` is never overwritten.
 
 | Phase | Does |
 | --- | --- |
@@ -30,6 +30,7 @@ The phases run in this order, and `--only` and `--skip` pick some of them: `pref
 | `firewall` | `ufw`: deny incoming, allow SSH (on the port `sshd` really uses), 80, 443/tcp and 443/udp, and **deny traffic from the sandbox address pool to the host itself**, inserted first so no allow rule can match it |
 | `upgrades` | unattended security updates that never touch `docker-ce`, `containerd.io`, the compose and buildx plugins or `runsc`, and never reboot; `fail2ban` for SSH |
 | `user` | a deploy user (default `dsh`) in the `docker` group, your key in its `authorized_keys` (a private key or a non-key is refused), and `/opt/dsh-cloud` |
+| `deploy` | **only with `--deploy-key-file`**: the CI deploy key, authorised for the deploy user as `restrict,command="/opt/dsh-cloud/scripts/vps/deploy.sh"` so CI can run that script and nothing else ([deploy-pipeline.md](deploy-pipeline.md)). One public key, never a private one, never options already in front, never the key you log in with. `--image-prefix` and `--backup-recipient` (used by the `env` phase) add `DSH_IMAGE_PREFIX` and `DSH_BACKUP_RECIPIENT` to `.env`, and only when they are missing |
 | `ssh` | **only with `--harden-ssh`**: no password logins, no root login. Refused when the deploy user has no key; the new file is checked with `sshd -t` and removed if sshd rejects it. **Keep your session open and log in again from another terminal before you close it** |
 | `env` | creates `.env` (mode 600): `RUNNER_SECRET` and `LLM_ADMIN_SECRET` generated, `UPSTREAM_API_KEY` from `--upstream-key-file`, the `UPSTREAM_API_KEY` environment variable or a hidden prompt, `DOMAIN`, `PUBLIC_URL`, `CADDYFILE=Caddyfile.production`, `ALLOW_SIGNUP=false`. Secrets are never printed and never taken as an argument |
 | `verify` | `runsc` is registered; **a container under `runsc` really reports gVisor's kernel**; the log driver; nothing on Docker's TCP port; the firewall; what is listening |

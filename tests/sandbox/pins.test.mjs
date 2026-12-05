@@ -63,6 +63,46 @@ test('the images workflow: actions pinned by commit, a timeout, the harness fetc
   assert.doesNotMatch(y, /pull_request/, 'nothing that runs on a pull request may push images or see the harness token');
 });
 
+test('the deploy job: approval through the production environment, main only, least privilege, secrets only there, a pinned host key, nothing inline in scripts', () => {
+  const y = read('.github/workflows/images.yml');
+  const at = y.indexOf('\n  deploy:');
+  assert.ok(at > 0, 'there is a deploy job');
+  const build = y.slice(y.indexOf('\njobs:'), at), deploy = y.slice(at); // the build job's own lines: the header comment names the settings
+  // who can reach it, and what it waits for
+  assert.match(deploy, /needs: publish/);
+  assert.match(deploy, /if: github\.event_name == 'push' \|\| inputs\.deploy/, 'only a release tag, or a manual run that asked for it');
+  assert.match(y, /tags: \['v\*'\]/);
+  assert.match(deploy, /environment: production/, 'the production environment is where required reviewers are set');
+  assert.match(deploy, /concurrency:\n\s+group: deploy-production\n\s+cancel-in-progress: false/, 'one deploy at a time, and a running one is never cancelled');
+  assert.match(deploy, /git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/, 'a commit that is not on main is refused');
+  assert.match(deploy, /fetch-depth: 0/);
+  assert.doesNotMatch(y, /workflow_run|pull_request/, 'nothing triggers it from a pull request or from another workflow');
+  // least privilege: nothing can write by default, only the build job may push packages
+  assert.match(y, /^permissions:\n  contents: read\n/m);
+  assert.match(build, /publish:[\s\S]*permissions:\n\s+contents: read\n\s+packages: write/);
+  assert.match(deploy, /permissions:\n\s+contents: read\n/);
+  assert.doesNotMatch(deploy, /packages: write|contents: write|id-token/);
+  // secrets: the deploy key lives in the deploy job only, and the build job's token never goes near the server
+  assert.ok(!build.includes('DEPLOY_'), 'the build job never sees a deploy secret or variable');
+  assert.ok(!deploy.includes('HARNESS_REPO_TOKEN') && !deploy.includes('github.token'), 'the deploy job holds neither the harness token nor the registry login');
+  assert.match(deploy, /secrets\.DEPLOY_SSH_KEY/);
+  // SSH: a pinned host key, keys only, one command, the digests on stdin, and the key is removed whatever happens
+  assert.match(deploy, /StrictHostKeyChecking=yes/);
+  assert.match(deploy, /UserKnownHostsFile="\$HOME\/\.ssh\/known_hosts"/);
+  assert.match(deploy, /BatchMode=yes/);
+  assert.match(deploy, /IdentitiesOnly=yes/);
+  assert.doesNotMatch(y, /StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile=\/dev\/null|ssh-keyscan/, 'the host key is pinned in advance, never trusted on first use in CI');
+  assert.match(deploy, /deploy < images\.env/);
+  assert.match(deploy, /if: always\(\)\n\s+run: rm -f "\$HOME\/\.ssh\/deploy_key"/);
+  assert.match(deploy, /scripts\/smoke\.sh --domain "\$DEPLOY_DOMAIN"/);
+  // the digests are checked here too, before they leave the runner
+  assert.match(deploy, /images\.env must hold exactly five lines/);
+  assert.match(deploy, /@sha256:\[0-9a-f\]\{64\}/);
+  // no expression inside a script: values reach scripts through env, so a variable cannot become shell code
+  for (const block of y.matchAll(/^( +)run: \|\n((?:\1 .*\n|\s*\n)+)/gm)) assert.doesNotMatch(block[2], /\$\{\{/, `an expression inside a run block:\n${block[2].slice(0, 160)}`);
+  for (const line of y.split('\n').filter((l) => /^\s+run: [^|]/.test(l))) assert.doesNotMatch(line, /\$\{\{/, `an expression inside a one-line run: ${line.trim()}`);
+});
+
 test('compose takes the five images from the environment (registry digests on a server) and defaults to the local names', () => {
   const yml = read('infra/docker-compose.gateway.yml');
   for (const v of ['GATEWAY_IMAGE', 'RUNNER_IMAGE', 'LLM_PROXY_IMAGE', 'EGRESS_PROXY_IMAGE']) assert.match(yml, new RegExp(`image: \\$\\{${v}:-dshcloud-[a-z-]+:latest\\}`), v);

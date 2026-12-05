@@ -253,3 +253,89 @@ test('the script never takes a secret as an argument, only ever writes the provi
   assert.match(src, /chmod 600 "\$ENV_FILE"/);
   assert.doesNotMatch(src, /\bcurl [^|]*\|\s*(sh|bash)\b/, 'nothing is piped from curl into a shell');
 });
+
+// ---- the CI deploy key and the deploy settings (docs/deploy-pipeline.md) ----
+const CI_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICIDEPLOYEXAMPLEKEY0123456789abcdefghijk ci-deploy';
+const FORCED = 'restrict,command="/opt/dsh-cloud/scripts/vps/deploy.sh"';
+const AGE = `age1${'q'.repeat(58)}`;
+
+test('deploy: without --deploy-key-file nothing is authorised and the phase says deployments stay by hand', () => {
+  const w = world();
+  const r = w.run(['--only', 'deploy']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /no --deploy-key-file/);
+  assert.ok(!existsSync(w.at('home/dsh/.ssh/authorized_keys')));
+});
+
+test('deploy: the CI key is authorised with the forced command and restrict, once, mode 600, and nothing else about it is loosened', () => {
+  const w = world();
+  const key = join(w.root, 'ci.pub'); writeFileSync(key, `# the CI key\n${CI_KEY}\n`);
+  assert.equal(w.run(['--only', 'deploy', '--deploy-key-file', key]).status, 0);
+  assert.equal(w.run(['--only', 'deploy', '--deploy-key-file', key]).status, 0, 'again');
+  const lines = w.read('home/dsh/.ssh/authorized_keys').split('\n').filter(Boolean);
+  assert.deepEqual(lines, [`${FORCED} ${CI_KEY}`], 'one line: the options, then the key, nothing added by the key file');
+  assert.equal(statSync(w.at('home/dsh/.ssh/authorized_keys')).mode & 0o777, 0o600);
+  assert.equal(statSync(w.at('home/dsh/.ssh')).mode & 0o777, 0o700);
+  const r = w.run(['--only', 'deploy', '--deploy-key-file', key]);
+  assert.match(r.stdout, /already authorised with the forced command/);
+  assert.match(r.stderr, /root-equivalent/);
+});
+
+test('deploy: a private key, several keys, a key that already has options, junk, a missing file, and the login key reused for CI are all refused', () => {
+  const w = world();
+  const f = (name, text) => { const p2 = join(w.root, name); writeFileSync(p2, text); return p2; };
+  const refuse = (file, re, what) => { const r = w.run(['--only', 'deploy', '--deploy-key-file', file]); assert.notEqual(r.status, 0, what); assert.match(r.stderr, re, what); };
+  refuse(f('priv', '-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n-----END OPENSSH PRIVATE KEY-----\n'), /PRIVATE key/, 'private key');
+  refuse(f('two', `${CI_KEY}\n${CI_KEY.replace('CIDEPLOY', 'OTHER')}\n`), /exactly one public key/, 'two keys');
+  refuse(f('opts', `command="/bin/sh" ${CI_KEY}\n`), /not a bare public key/, 'options in front would let the key choose its own command');
+  refuse(f('junk', 'hello world\n'), /not a bare public key/, 'junk');
+  refuse(join(w.root, 'missing'), /cannot read/, 'missing file');
+  // The login key given as the CI key: the unrestricted line the user phase wrote would make the restriction pointless.
+  const login = f('login.pub', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILOGINEXAMPLEKEY0123456789abcdefghijkl me@laptop\n');
+  assert.equal(w.run(['--only', 'user', '--ssh-key-file', login]).status, 0);
+  refuse(login, /already authorised .* without the forced command/, 'the login key reused');
+  assert.ok(!w.read('home/dsh/.ssh/authorized_keys').includes('restrict'), 'nothing restricted was written');
+});
+
+test('deploy: a dry run shows what would be authorised and writes nothing', () => {
+  const w = world();
+  const key = join(w.root, 'ci.pub'); writeFileSync(key, CI_KEY + '\n');
+  const r = w.run(['--dry-run', '--only', 'deploy', '--deploy-key-file', key]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /would authorise the CI key/);
+  assert.ok(!existsSync(w.at('home/dsh/.ssh/authorized_keys')));
+});
+
+test('env: --image-prefix and --backup-recipient go into a new .env; an existing .env gets only the one it lacks and no value is ever changed', () => {
+  const w = world();
+  const envFile = join(w.root, 'dsh.env');
+  assert.equal(w.run(['--only', 'env', '--domain', 'cloud.example.com', '--env-file', envFile, '--image-prefix', 'ghcr.io/own/dsh-cloud', '--backup-recipient', AGE], { UPSTREAM_API_KEY: 'k' }).status, 0);
+  const created = readFileSync(envFile, 'utf8');
+  assert.match(created, /^DSH_IMAGE_PREFIX=ghcr\.io\/own\/dsh-cloud$/m);
+  assert.match(created, new RegExp(`^DSH_BACKUP_RECIPIENT=${AGE}$`, 'm'));
+  assert.equal(statSync(envFile).mode & 0o777, 0o600);
+  const existing = join(w.root, 'old.env');
+  writeFileSync(existing, 'DOMAIN=cloud.example.com\nDSH_IMAGE_PREFIX=ghcr.io/someone/else\n'); chmodSync(existing, 0o600);
+  const r = w.run(['--only', 'env', '--domain', 'cloud.example.com', '--env-file', existing, '--image-prefix', 'ghcr.io/own/dsh-cloud', '--backup-recipient', AGE]);
+  assert.equal(r.status, 0, r.stderr);
+  const after = readFileSync(existing, 'utf8');
+  assert.match(after, /^DSH_IMAGE_PREFIX=ghcr\.io\/someone\/else$/m, 'a value that is there is not changed');
+  assert.ok(!after.includes('ghcr.io/own/dsh-cloud'));
+  assert.match(after, new RegExp(`^DSH_BACKUP_RECIPIENT=${AGE}$`, 'm'), 'the missing one is added');
+  assert.match(r.stderr, /DSH_IMAGE_PREFIX .* differs from the option given/);
+  assert.equal(statSync(existing).mode & 0o777, 0o600);
+});
+
+test('options: an image prefix with a scheme, capitals or a tag, and a recipient that is not an age key, exit 2 before anything runs', () => {
+  const w = world();
+  for (const prefix of ['https://ghcr.io/own/dsh-cloud', 'GHCR.io/Own/dsh-cloud', 'ghcr.io/own/dsh-cloud:latest', 'ghcr.io', '', ' ']) {
+    if (prefix === '') continue;
+    assert.equal(w.run(['--dry-run', '--image-prefix', prefix]).status, 2, JSON.stringify(prefix));
+  }
+  // grep checks a value line by line: a good first line must not carry a second one into .env
+  assert.equal(w.run(['--dry-run', '--domain', 'cloud.example.com\nPUBLIC_URL=https://evil.example/']).status, 2, 'domain with a line break');
+  assert.equal(w.run(['--dry-run', '--docker-pool', '10.200.0.0/14\nx']).status, 2, 'pool with a line break');
+  assert.equal(w.run(['--dry-run', '--image-prefix', 'ghcr.io/own/dsh-cloud\nDSH_X=1']).status, 2, 'prefix with a line break');
+  for (const key of ['notakey', 'age1short', `AGE1${'Q'.repeat(58)}`, `age1${'q'.repeat(58)}\nextra`]) assert.equal(w.run(['--dry-run', '--backup-recipient', key]).status, 2, JSON.stringify(key));
+});
+

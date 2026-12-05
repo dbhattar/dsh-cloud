@@ -14,6 +14,8 @@
 #   firewall   ufw: deny in, allow SSH, 80, 443/tcp and 443/udp, and DENY traffic from the sandbox address pool to this host
 #   upgrades   unattended security updates that never touch docker, containerd or runsc (a Docker restart stops every sandbox)
 #   user       a deploy user (default dsh) in the docker group, its authorised key, and /opt/dsh-cloud
+#   deploy     ONLY with --deploy-key-file: the CI deploy key, authorised for that user with `restrict,command="/opt/dsh-cloud/scripts/vps/deploy.sh"`,
+#              so CI can run the deploy script and nothing else (docs/deploy-pipeline.md)
 #   ssh        ONLY with --harden-ssh: no password logins, no root login (validated with sshd -t first)
 #   env        a new .env (mode 600) with generated secrets, DOMAIN, PUBLIC_URL and the production Caddy file; never overwrites one
 #   verify     runsc is registered and a container under it really runs on gVisor's kernel; the firewall; what is listening
@@ -25,6 +27,9 @@
 #   --docker-pool CIDR     address pool for Docker networks (default 10.200.0.0/14, split into /28s); must not overlap this host's networks
 #   --env-file FILE        where the env phase writes (default: .env in the repository)
 #   --upstream-key-file F  file holding the model provider key (otherwise the UPSTREAM_API_KEY environment variable, or a hidden prompt)
+#   --deploy-key-file F    the CI deploy PUBLIC key (exactly one, no options in front): enables the deploy phase. Use a key of its own, not your login key
+#   --image-prefix P       where the images live, e.g. ghcr.io/owner/dsh-cloud: written to .env as DSH_IMAGE_PREFIX (deploy.sh accepts only this project's images)
+#   --backup-recipient K   the age public key backups are encrypted to: written to .env as DSH_BACKUP_RECIPIENT (deploy.sh backs up before it deploys)
 #   --harden-ssh           enable the ssh phase
 #   --yes                  allow restarting Docker when its configuration changed (this STOPS running containers)
 #   --dry-run              print what would be done
@@ -36,13 +41,16 @@
 # command line or printed; the provider key is read from a file, the environment or a hidden prompt.
 set -eu
 
-PHASES="preflight packages docker gvisor daemon firewall upgrades user ssh env verify"
+PHASES="preflight packages docker gvisor daemon firewall upgrades user deploy ssh env verify"
 DOMAIN=""
 DEPLOY_USER="dsh"
 SSH_KEY_FILE=""
 DOCKER_POOL="10.200.0.0/14"
 ENV_FILE=""
 UPSTREAM_KEY_FILE=""
+DEPLOY_KEY_FILE=""
+IMAGE_PREFIX=""
+BACKUP_RECIPIENT=""
 HARDEN_SSH=0
 YES=0
 DRY=0
@@ -72,6 +80,9 @@ while [ $# -gt 0 ]; do
     --docker-pool) need_arg "$@"; DOCKER_POOL="$2"; shift ;;
     --env-file) need_arg "$@"; ENV_FILE="$2"; shift ;;
     --upstream-key-file) need_arg "$@"; UPSTREAM_KEY_FILE="$2"; shift ;;
+    --deploy-key-file) need_arg "$@"; DEPLOY_KEY_FILE="$2"; shift ;;
+    --image-prefix) need_arg "$@"; IMAGE_PREFIX="$2"; shift ;;
+    --backup-recipient) need_arg "$@"; BACKUP_RECIPIENT="$2"; shift ;;
     --harden-ssh) HARDEN_SSH=1 ;;
     --yes) YES=1 ;;
     --dry-run) DRY=1 ;;
@@ -85,10 +96,21 @@ done
 [ -n "$ENV_FILE" ] || ENV_FILE="$REPO/.env"
 
 # ---- validation of what the operator typed, before anything runs ----
+# grep tests a value line by line, so "good\nbad" would pass a pattern that the first line matches, and a newline in a value that is later written
+# into .env would add a line to it: every typed value must be one line.
+for v in "$DOMAIN" "$DOCKER_POOL" "$IMAGE_PREFIX" "$BACKUP_RECIPIENT" "$DEPLOY_USER"; do
+  [ "$(printf '%s' "$v" | wc -l | tr -d ' ')" = 0 ] || bad "an option value contains a line break"
+done
 case "$DEPLOY_USER" in *[!a-z0-9_-]*|'') bad "--user must be lower-case letters, digits, - or _" ;; esac
 case "$DEPLOY_USER" in root) bad "--user must not be root" ;; esac
 if [ -n "$DOMAIN" ]; then
   printf '%s' "$DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$' || bad "--domain must be a lower-case host name such as cloud.example.com (no scheme, no path)"
+fi
+if [ -n "$IMAGE_PREFIX" ]; then
+  printf '%s' "$IMAGE_PREFIX" | grep -Eq '^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)+$' || bad "--image-prefix must be a lower-case registry path such as ghcr.io/owner/dsh-cloud (no scheme, no tag)"
+fi
+if [ -n "$BACKUP_RECIPIENT" ]; then
+  printf '%s' "$BACKUP_RECIPIENT" | grep -Eq '^age1[a-z0-9]{50,}$' || bad "--backup-recipient must be an age public key (age1...); make one with age-keygen and keep the private key off this server"
 fi
 printf '%s' "$DOCKER_POOL" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|1[0-9]|2[0-4])$' || bad "--docker-pool must be an IPv4 network such as 10.200.0.0/14 (prefix 24 or shorter)"
 for p in $(printf '%s' "$ONLY,$SKIP" | tr ',' ' '); do
@@ -319,6 +341,39 @@ phase_user() {
   run install -d -m 0755 -o "$DEPLOY_USER" -g "$DEPLOY_USER" /opt/dsh-cloud
 }
 
+phase_deploy() {
+  say "deploy (the CI key, with a forced command)"
+  if [ -z "$DEPLOY_KEY_FILE" ]; then
+    note "no --deploy-key-file: deployments stay by hand (docs/deploy-first-vps.md). Give a CI public key to turn on docs/deploy-pipeline.md"
+    return 0
+  fi
+  [ -r "$DEPLOY_KEY_FILE" ] || die "cannot read --deploy-key-file $DEPLOY_KEY_FILE"
+  if grep -q 'PRIVATE KEY' "$DEPLOY_KEY_FILE"; then die "$DEPLOY_KEY_FILE holds a PRIVATE key. Give the .pub file; the private key goes only into the GitHub Environment secret"; fi
+  keys="$(grep -Ev '^[[:space:]]*(#|$)' "$DEPLOY_KEY_FILE" || true)"
+  [ "$(printf '%s\n' "$keys" | grep -c .)" = 1 ] || die "--deploy-key-file must hold exactly one public key: a key that gets a forced command has one purpose"
+  printf '%s\n' "$keys" | grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-ssh-ed25519@openssh.com) [A-Za-z0-9+/=]+( .*)?$' || die "$DEPLOY_KEY_FILE is not a bare public key (a key type, the key, an optional comment: no options in front, this script adds the restrictions)"
+  blob="$(printf '%s' "$keys" | awk '{print $2}')"
+  line="restrict,command=\"/opt/dsh-cloud/scripts/vps/deploy.sh\" $keys"
+  home="$(p "/home/$DEPLOY_USER")"; authf="$home/.ssh/authorized_keys"
+  # The same key anywhere in the file without the restriction (say, also given as the login key) would make the restriction pointless.
+  if [ -f "$authf" ] && grep -F "$blob" "$authf" | grep -vxF "$line" | grep -q .; then
+    die "that key is already authorised in $authf without the forced command (for example as --ssh-key-file). Use a separate key for CI, and remove the unrestricted line"
+  fi
+  if [ -f "$authf" ] && grep -qxF "$line" "$authf"; then
+    note "the CI key is already authorised with the forced command"
+  elif [ "$DRY" = 1 ]; then
+    note "would authorise the CI key for $DEPLOY_USER with: restrict,command=\"/opt/dsh-cloud/scripts/vps/deploy.sh\""
+  else
+    mkdir -p "$home/.ssh"; chmod 700 "$home/.ssh"; touch "$authf"; printf '%s\n' "$line" >> "$authf"; chmod 600 "$authf"
+    [ -n "$ROOT" ] || chown -R "$DEPLOY_USER:$DEPLOY_USER" "$home/.ssh"
+    note "authorised the CI key for $DEPLOY_USER; it can run /opt/dsh-cloud/scripts/vps/deploy.sh and nothing else (no shell, no forwarding)"
+  fi
+  warn "$DEPLOY_USER is in the docker group (root-equivalent): the forced command and the checks in deploy.sh are what limit this key. Keep its PRIVATE half only in the GitHub Environment secret DEPLOY_SSH_KEY."
+  hostkey="$(p /etc/ssh/ssh_host_ed25519_key.pub)"
+  if [ -r "$hostkey" ] && have ssh-keygen; then note "this server's SSH host key fingerprint, to compare with what ssh-keyscan shows before you save DEPLOY_KNOWN_HOSTS: $(ssh-keygen -lf "$hostkey" 2>/dev/null | awk '{print $2}')"; fi
+  note "GitHub Environment 'production': secret DEPLOY_SSH_KEY; variables DEPLOY_HOST, DEPLOY_USER=$DEPLOY_USER, DEPLOY_DOMAIN, DEPLOY_KNOWN_HOSTS (docs/deploy-pipeline.md)"
+}
+
 phase_ssh() {
   say "ssh (--harden-ssh)"
   keys="$(p "/home/$DEPLOY_USER/.ssh/authorized_keys")"
@@ -338,13 +393,25 @@ EOF
   fi
 }
 
+ensure_env_key() { # KEY VALUE: add KEY=VALUE to an existing env file that has no value for KEY; a value that is there is never changed
+  [ -n "$2" ] || return 0
+  cur="$(grep -E "^[[:space:]]*$1=" "$ENV_FILE" 2>/dev/null | tail -n 1 | sed "s/^[[:space:]]*$1=//" || true)"
+  if [ -n "$cur" ]; then
+    if [ "$cur" = "$2" ]; then note "$1 is already set in $ENV_FILE"; else warn "$1 in $ENV_FILE differs from the option given; it was left alone"; fi
+    return 0
+  fi
+  if [ "$DRY" = 1 ]; then note "would add $1 to $ENV_FILE"; else printf '%s=%s\n' "$1" "$2" >> "$ENV_FILE"; note "added $1 to $ENV_FILE"; fi
+}
+
 phase_env() {
   say "env"
   [ -n "$DOMAIN" ] || die "the env phase needs --domain (or skip it with --skip env)"
   want="RUNNER_SECRET LLM_ADMIN_SECRET UPSTREAM_API_KEY DOMAIN PUBLIC_URL CADDYFILE"
   if [ -f "$ENV_FILE" ]; then
-    note "$ENV_FILE exists and is left alone"
+    note "$ENV_FILE exists and is left alone (a deploy setting it lacks is added; none is changed)"
     for k in $want; do grep -Eq "^[[:space:]]*$k=." "$ENV_FILE" || warn "$ENV_FILE has no value for $k"; done
+    ensure_env_key DSH_IMAGE_PREFIX "$IMAGE_PREFIX"
+    ensure_env_key DSH_BACKUP_RECIPIENT "$BACKUP_RECIPIENT"
     return 0
   fi
   key=""
@@ -371,6 +438,8 @@ phase_env() {
     printf 'UPSTREAM_API_KEY=%s\n' "$key"
     printf 'DOMAIN=%s\nPUBLIC_URL=https://%s/\nCADDYFILE=Caddyfile.production\n' "$DOMAIN" "$DOMAIN"
     printf 'ALLOW_SIGNUP=false\n'
+    [ -z "$IMAGE_PREFIX" ] || printf 'DSH_IMAGE_PREFIX=%s\n' "$IMAGE_PREFIX"
+    [ -z "$BACKUP_RECIPIENT" ] || printf 'DSH_BACKUP_RECIPIENT=%s\n' "$BACKUP_RECIPIENT"
     printf '# Set before opening sign-ups: the hosts users may reach (otherwise any public host on 80 and 443).\n# EGRESS_ALLOW_HOSTS=\n'
   } > "$ENV_FILE"
   chmod 600 "$ENV_FILE"
