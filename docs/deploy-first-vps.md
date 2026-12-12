@@ -214,6 +214,7 @@ Then repeat the checks of steps 9 and 10. **Roll back:** put the old five lines 
 | A workspace does not start | `docker logs dsh-sbx-<id>` and `$DC logs sandbox-runner`; check memory (`free -m`) and disk (`df -h`). |
 | The firewall phase stops with `ERROR: Invalid position '1'` | An older `setup.sh`. `git pull` and run it again, or add the first ufw rule by hand (step 5). |
 | Sign-in returns 403, or a workspace shows "refused to connect" or never connects | `PUBLIC_URL` is not the address in the browser's address bar (step 7). Fix `.env`, `$DC up -d --no-build`, remove the workspace containers. |
+| `ssh: connect ... Connection refused` on port 22, while `systemctl status ssh` shows sshd running | Probably fail2ban banning **your own address** after a few failed logins (a ban shows as a refusal, not a timeout). In the provider's web console: `fail2ban-client status sshd`, then `fail2ban-client set sshd unbanip <your address>`. Details and background: [fail2ban.md](fail2ban.md). |
 | Locked out of SSH | Use the provider's web console; `/etc/ssh/sshd_config.d/50-dsh-cloud.conf` is the file `--harden-ssh` wrote (the previous file is saved beside it as `.dsh-bak-*`). |
 
 ## What is verified, and what is not
