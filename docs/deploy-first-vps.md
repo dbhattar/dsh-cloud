@@ -178,7 +178,7 @@ docker inspect dsh-sbx-1 -f '{{.HostConfig.Runtime}}'          # runsc
 2. **Where sandboxes can go on the web.** Set `EGRESS_ALLOW_HOSTS` in `.env` to the sites your users need (`scripts/egress-scope.sh` edits it); otherwise any public host on ports 80 and 443 is reachable (SEC-16).
 3. **Apply a `.env` change:** `$DC up -d --no-build` recreates only what changed.
 4. **Backups, encrypted, off the server.**
-   - On your laptop: `age-keygen -o dsh-backup-key.txt` (keep this **private key** in your password manager and **off the server**). It prints a public key starting `age1`.
+   - On your laptop: `age-keygen -pq=false -o dsh-backup-key.txt` (keep this **private key** in your password manager and **off the server**). It prints a public key starting `age1`, 62 characters long. `-pq=false` asks for the classic key that the server's `age` can encrypt to; if your `age-keygen` rejects the flag it is old and makes that key already (details: [deploy-pipeline.md](deploy-pipeline.md), step 2 of the one-time setup).
    - On the server: `scripts/backup.sh --encrypt-to age1...` once, and note that its restore check passes. Also keep the public key in `.env` as `DSH_BACKUP_RECIPIENT=age1...`: the deploy pipeline uses it to back up before every release.
    - Daily at 03:00: `crontab -e` and add `0 3 * * * cd /opt/dsh-cloud && scripts/backup.sh --encrypt-to age1... --keep-days 30`.
    - Copy the files off the server regularly, for example from your laptop: `scp 'dsh@<VPS_IP>:dsh-backups/*.tar.age' ~/dsh-backups-vps/`. A backup that only lives on the server is lost with it. Try a restore (`scripts/restore.sh --check` with the key) on a machine that is not the server.
