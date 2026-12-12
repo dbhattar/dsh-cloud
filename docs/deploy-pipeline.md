@@ -2,7 +2,7 @@
 
 Written 2026-12-04. It finishes the plan in the "Deployment pipeline and VPS requirements" section of [security-review.md](security-review.md). Read [deploy-images.md](deploy-images.md) (how the images are built and pinned) and [deploy-first-vps.md](deploy-first-vps.md) (the first deployment, by hand) first: this pipeline updates a server that exists, and the first release goes out by hand as that guide says.
 
-**Status: built and tested in isolation; never run on GitHub or on a real server.** "What is verified" at the end says exactly what that means. Expect the first real run to show something the tests could not.
+**Status: built and tested in isolation; first real run done on 2026-12-12 (the owner's report: the deploy job reached the server and deployed, an invite was created, and a sign-in worked).** It took four fixes to the setup instructions and one to the troubleshooting table, all from that run (the CI key mixed up with the host key, a `known_hosts` line without a host name, `DSH_IMAGE_PREFIX` missing from `.env`, a command run with `sudo`). "What is verified" at the end says exactly what was and was not seen.
 
 ## How a release reaches the server
 
@@ -40,15 +40,36 @@ Do these once, after the first by-hand deployment works ([deploy-first-vps.md](d
    ```
    ssh-keygen -t ed25519 -f ~/dsh-ci-deploy -C "dsh-cloud CI deploy" -N ""
    ```
-2. **Give the public half to the server**, with the settings the deploy script checks. Copy `~/dsh-ci-deploy.pub` to the server, then as root in `/opt/dsh-cloud` (replace the values; the `env` phase only *adds* a missing setting to your existing `.env`, it never changes one):
+2. **Give the public half to the server**, with the settings the deploy script checks. Do this **as the deploy user** (`dsh`), the same way you log in normally; **no root and no `sudo`** are needed for `--only deploy,env`. (The script's root check is in the `preflight` phase, which `--only` skips; the two phases that run write only `~dsh/.ssh/authorized_keys` and `/opt/dsh-cloud/.env`, both owned by `dsh`. `dsh` has no password and no `sudo` rights, so `sudo` would only ask for a password that does not exist.)
+
+   1. From your laptop, copy the public half: `scp -i ~/.ssh/dsh-vps ~/dsh-ci-deploy.pub dsh@<VPS_IP>:/home/dsh/`
+   2. On the server, logged in as `dsh`, from `/opt/dsh-cloud`:
    ```
-   scripts/vps/setup.sh --only deploy,env --domain cloud.example.com \
-     --deploy-key-file /root/dsh-ci-deploy.pub \
-     --image-prefix ghcr.io/dbhattar/dsh-cloud \
-     --backup-recipient age1...
+   cd /opt/dsh-cloud
+   scripts/vps/setup.sh --only deploy,env --domain <your domain> \
+     --deploy-key-file /home/dsh/dsh-ci-deploy.pub \
+     --image-prefix ghcr.io/<owner>/dsh-cloud \
+     --backup-recipient <your age public key>
    ```
-   It refuses a private key, several keys, a key with options already in front, and the key you use to log in yourself (that would leave an unrestricted line next to the restricted one). It prints the host key fingerprint of the server.
-3. **The host key line for CI.** On the server: `cat /etc/ssh/ssh_host_ed25519_key.pub`. Build one line, `<DEPLOY_HOST> ssh-ed25519 AAAA...` (the host as CI will connect to it, then the first two fields of that file), and compare its fingerprint with the one `setup.sh` printed (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). This pins the server in advance, so CI never has to trust it on first connection.
+   Delete the copy afterwards (`rm /home/dsh/dsh-ci-deploy.pub`); the key is now in `authorized_keys`.
+
+   *Read from the code, not yet seen on a real server:* the first run of this as `dsh` has not happened. If it stops with `Permission denied` on `.env` or `authorized_keys`, that file is owned by root (for example a `.env` written by the `env` phase before the `dsh` user existed: the script hands the file to `dsh` only if the user is already there). Then fix the owner as root from the provider's web console (`chown dsh:dsh /opt/dsh-cloud/.env`) or run the same command there as root, and tell us so this paragraph can be corrected.
+
+   The angle-bracket values are placeholders; the script validates what it is given and stops with `ERROR: ...` before changing anything if a value is not well formed (`age1...` typed literally is refused, as is a domain with a scheme or a prefix with a tag).
+
+   | Value | What to give | Where it comes from |
+   | --- | --- | --- |
+   | `--domain` | the public name, lower case, no `https://` and no path, e.g. `cloud.example.com` | the name Caddy serves; the same as `DOMAIN` in `.env` |
+   | `--deploy-key-file` | the **public** file `dsh-ci-deploy.pub` (one key, no private key) | step 1. Use the path where you copied it on the server |
+   | `--image-prefix` | the registry path of this repository's images, lower case, e.g. `ghcr.io/<owner>/dsh-cloud` (no `https://`, no tag) | your GitHub owner and repository name |
+   | `--backup-recipient` | an **age public key**: `age1` and 58 more lower-case letters and digits (62 in all) | made once on your laptop with `age-keygen -pq=false -o dsh-backup-key.txt`, which prints `Public key: age1...`. To show it again later: `age-keygen -y dsh-backup-key.txt`. Keep the **private** file (`dsh-backup-key.txt`) in your password manager and **off the server**; only the public key goes here. [deploy-first-vps.md](deploy-first-vps.md) (backups) and [backup.md](backup.md) cover it. **Why `-pq=false`:** age 1.3 and later make a long post-quantum key (`age1pq1...`, about 2,000 characters) unless told otherwise; use `-pq=false` for the classic 62-character key, which every age version can encrypt to, including the older `age` that `apt` installs on the server (checked with age 1.4.0 on a Mac: `-pq=false` gives a 62-character key and a round trip works; the apt version on the server and a post-quantum key on an old `age` were not tried). Older `age-keygen` has no such flag and already makes the classic key |
+
+   The `env` phase only *adds* a missing setting to your existing `.env`; it never changes one. If you already put `DSH_BACKUP_RECIPIENT` (or `DSH_IMAGE_PREFIX`) in `.env` as the first-deployment guide says, that value stays and the option is not needed. It refuses a private key, several keys, a key with options already in front, and the key you use to log in yourself (that would leave an unrestricted line next to the restricted one). It prints the host key fingerprint of the server. Safe to run again: it says so when the key is already authorised. To see what it would do first, add `--dry-run` (it needs no root).
+3. **The host key line for CI.** This is the **server's** key, not the CI key from step 1; the two look alike (both `ssh-ed25519 AAAA...`) and mixing them up gives `REMOTE HOST IDENTIFICATION HAS CHANGED` in the deploy job (seen on 2026-12-12: the line held `dsh-ci-deploy.pub`, whose comment `dsh-cloud CI deploy` gave it away). On the server, print the finished line:
+   ```
+   echo "<DEPLOY_HOST> $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
+   ```
+   with `<DEPLOY_HOST>` the name exactly as `DEPLOY_HOST` is set (for example `cloud.example.com`). The result is `<DEPLOY_HOST> ssh-ed25519 AAAA...` with **no comment** after the key; that whole line is `DEPLOY_KNOWN_HOSTS`. Compare its fingerprint with the one `setup.sh` printed: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server. This pins the server in advance, so CI never has to trust it on first connection. If you build the line on another machine, check that its fingerprint (`ssh-keygen -lf` on a file holding the line) equals the server's, and differs from `ssh-keygen -lf ~/dsh-ci-deploy.pub`.
 4. **GitHub: the Environment.** Repository **Settings, Environments, New environment**, name `production`:
    - **Required reviewers:** yourself (and anyone else who may approve a deploy). Tick *Prevent self-review* only if there is a second reviewer.
    - **Deployment branches and tags:** selected, `main` and the tag pattern `v*`.
@@ -97,10 +118,11 @@ The deploy user is in the `docker` group, which is root-equivalent on the host. 
 | --- | --- |
 | The deploy job does not start | It is waiting for a reviewer (the Environment), or the commit is not on `main`, or the Environment settings above are missing. |
 | `secret DEPLOY_SSH_KEY is not set` / `variable ... must be` | An Environment setting from step 4 is missing or malformed. |
-| `Host key verification failed` | `DEPLOY_KNOWN_HOSTS` does not match the server (wrong host name in the line, or the server was rebuilt). Rebuild the line from the server's current host key. |
+| `No ED25519 host key is known for <host> and you have requested strict checking` | `DEPLOY_KNOWN_HOSTS` is set but has no entry for that host: usually the raw key line without the host name in front (what `cat /etc/ssh/ssh_host_ed25519_key.pub` prints), a different name from `DEPLOY_HOST`, quotes around the line, or a `host:22` form. It must be exactly `<DEPLOY_HOST> ssh-ed25519 AAAA...` on one line (a trailing comment is allowed). Test the value before re-running: `printf '%s\n' '<value>' > /tmp/kh && ssh-keygen -F <DEPLOY_HOST> -f /tmp/kh && ssh-keygen -lf /tmp/kh` prints a match and the server's fingerprint (checked with ssh-keygen on a Mac for these shapes, 2026-12-12). |
+| `Host key verification failed`, or `REMOTE HOST IDENTIFICATION HAS CHANGED` | `DEPLOY_KNOWN_HOSTS` does not match the server: the line holds the wrong key (most often the CI key `dsh-ci-deploy.pub` instead of `/etc/ssh/ssh_host_ed25519_key.pub`; compare fingerprints with `ssh-keygen -lf`), a wrong host name, or the server was rebuilt. Rebuild the line on the server as in step 3 of the setup. |
 | `Permission denied (publickey)` | The public key was not installed with the `deploy` phase, or it is not for `DEPLOY_USER`. |
 | exit 2, `the input must be exactly the five lines` | `DSH_IMAGE_PREFIX` on the server differs from the registry path of this repository. |
-| exit 3 with a reason | Refused before anything changed: `.env` mode or missing setting, Docker down, gVisor missing, no `DSH_BACKUP_RECIPIENT` over existing data, the backup failed, or another deploy is running. |
+| exit 3 with a reason | Refused before anything changed: `.env` mode or missing setting (for `DSH_IMAGE_PREFIX is not set in .env`, which first showed on 2026-12-12: `deploy.sh` reads only `/opt/dsh-cloud/.env`, and `setup.sh` writes the `.env` of the checkout it is run from, so run step 2 from `/opt/dsh-cloud` and with `--image-prefix`; check with `grep -c '^DSH_IMAGE_PREFIX=.' /opt/dsh-cloud/.env`, which prints a count and no secret), Docker down, gVisor missing, no `DSH_BACKUP_RECIPIENT` over existing data, the backup failed, or another deploy is running. |
 | exit 4 | The new release failed its health or HTTPS check and the previous release is running again. Read `docker compose logs` of the new one (they are gone with it: `status` and the log say which digests failed). |
 | exit 5 | Failed and could not go back. Read `docker compose ps`; the previous digests are in `.deploy/previous.env`. |
 | The smoke test fails after a green deploy | Something outside the server: DNS, a firewall in front of it, or a certificate that is not valid from the internet. The server's own check passed, so nothing was rolled back; look and, if needed, `rollback`. |
@@ -114,10 +136,13 @@ The deploy user is in the `docker` group, which is root-equivalent on the host. 
 - The workflow, by reading its text (`tests/sandbox/pins.test.mjs`): the approval environment, deploy only for a tag or a ticked box, main only, least privilege, secrets only in the deploy job, a pinned host key, no expression inside a script, the key removed always, every action pinned by commit. Nine breakages each fail the test; it also found, and this change fixed, a registry login step that put `${{ github.token }}` straight into a shell command.
 - `tests/gateway/schema-additive.test.mjs`: schema changes are additive, so a rollback is safe for the data.
 
-**Not verified** (nothing here has run for real):
-- **The workflow has never run on GitHub**, neither the build nor the deploy job. The `images-env` artifact download, the Environment's approval and variables, and `fetch-depth: 0` with the `origin/main` check are untried.
-- **A real `sshd` with `restrict,command=...`.** The semantics (the forced command replaces the client's command, `SSH_ORIGINAL_COMMAND` holds the request, `restrict` turns off the pty and forwarding) are from the `sshd(8)` documentation and not tried; a first connection will show.
-- **A server pulling by digest from ghcr.io, and `compose up` on a real stack.** The tests stub `docker`. The rewritten `.env` was checked with `docker compose config` only.
+**Seen on a real run, 2026-12-12 (reported by the owner, not from logs I read):** the workflow ran on GitHub as far as the deploy job; the Environment's variables and secret were read; a real `sshd` accepted the CI key and ran the forced command (`deploy.sh` answered with its own checks, exit 3, before the final run); and after the `.env` was completed, the deploy went through, the stack ran, an invite was created and a sign-in worked. Failures on the way were all setup mistakes, listed under "If something goes wrong".
+
+**Not verified** (nothing below was reported or seen):
+- **The approval step, `fetch-depth: 0` with the `origin/main` check, and the smoke test's result.** Whether the smoke test passed on that run was not reported.
+- **Rollback.** No failed deploy has been tried on a real server, so neither the automatic rollback (exit 4) nor `deploy.sh rollback` has run for real.
+- **The `sshd` semantics beyond the first connection:** `restrict` turning off the pty and forwarding was not tried.
+- **A server pulling by digest from ghcr.io, and `compose up` on a real stack,** worked as far as the deploy succeeded, but the pull time, the health wait and the rewritten `.env` were not inspected. The tests stub `docker`.
 - **The backup step on a real stack** (`backup.sh` is tested elsewhere; the deploy only calls it), including how long it takes with many workspaces, since it runs inside the deploy.
 - **The 3 minutes** (60 checks, 3 s apart) it waits for health and the certificate: a guess.
 - **A workspace actually starting after a deploy.** The smoke test does not log in; the runner refuses to start sandboxes without gVisor and `deploy.sh` checks the runtime setting, but nothing starts one. A dedicated, rate-limited test account would close this gap.
