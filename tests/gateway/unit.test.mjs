@@ -153,7 +153,8 @@ test('launching page embeds every stage, never frame-busts, and the login page d
   const js = readdirSync(new URL('../../gateway/web/dist/', import.meta.url)).find((f) => f.endsWith('.js'));
   const bundle = readFileSync(new URL(`../../gateway/web/dist/${js}`, import.meta.url), 'utf8');
   assert.match(bundle, /\/gw\/api\/status/);
-  assert.match(bundle, /"launching"/);
+  // The page name as a string literal, whatever quotes the bundler writes: vite 6 emitted "launching", vite 8 emits `launching`.
+  assert.match(bundle, /["'`]launching["'`]/);
 });
 
 test('page data cannot break out of its script element', () => {
