@@ -6,10 +6,10 @@ Phase 4, task E3. What is pinned, how to move a pin, and what CI runs.
 
 | Input | Pinned how | Where |
 | --- | --- | --- |
-| Node base image of gateway, runner, llm-proxy, egress-proxy and the sandbox | exact version and digest: `node:24.22.3-slim@sha256:…` | each `Dockerfile` |
-| Harness build image | `node:24.22.3-bookworm@sha256:…` | `sandbox/harness.Dockerfile` |
+| Node base image of gateway, runner, llm-proxy, egress-proxy and the sandbox | exact version and digest: `node:24.23.0-slim@sha256:…` | each `Dockerfile` |
+| Harness build image | `node:24.23.0-bookworm@sha256:…` | `sandbox/harness.Dockerfile` |
 | Caddy | `caddy:2.11.9@sha256:…` | both compose files |
-| Backup helper image | the same Node digest | `scripts/backup.sh`, `scripts/restore.sh` |
+| Backup helper image, restore test image, first-server smoke image | `node:24.22.3-slim@sha256:dc26ae92…`, **not** the Dockerfiles' digest and **not** moved by Dependabot (it reads Dockerfiles, not shell scripts); moved by hand, see below | `scripts/backup.sh`, `scripts/restore.sh`, `scripts/vps/setup.sh`, `tests/phase4/restore-ownership.test.mjs` |
 | Release binaries in the sandbox image (httpx, nuclei, gitleaks, osv-scanner) | version and SHA-256 per architecture (amd64 and arm64), each hash cross-checked against the project's own published checksums when it is written | `sandbox/tools.lock`, managed by `scripts/pin-tools.sh`, installed and verified at build by `sandbox/install-tools.sh` |
 | Python tools in the sandbox image (bandit, pip-audit) | exact versions (not hashes) in their own environment | `sandbox/pytools.txt` |
 | The harness inside the sandbox | one commit (clean, pushed), version and a content hash of what that commit stages | `sandbox/harness.lock` |
@@ -21,7 +21,7 @@ Phase 4, task E3. What is pinned, how to move a pin, and what CI runs.
 
 ### Moving a pin
 
-- Base images: change the tag in the Dockerfile, run `scripts/pin-images.sh --update` (resolves the digest, needs Docker and network), review the diff, rebuild, run the suites. Dependabot proposes the same change weekly.
+- Base images: change the tag in the Dockerfile, run `scripts/pin-images.sh --update` (resolves the digest, needs Docker and network), review the diff, rebuild, run the suites. Dependabot proposes the same change weekly, but it only edits the Dockerfiles. **Three things must move together:** the Dockerfiles, `node-version` in `.github/workflows/ci.yml`, and the version quoted in this file. `tests/sandbox/pins.test.mjs` fails when `ci.yml` disagrees with the Dockerfiles, so a Dependabot Node PR stays red until `ci.yml` is edited by hand (seen on 2026-12-12 with the 24.22.3 to 24.23.0 bump). The helper images in the table above are a separate pin that nothing checks against the Dockerfiles; move them when you move the base image, or accept that they lag (they only need `node:sqlite` and `tar`, Node 24 or later).
 - Release binaries: change the version in the tool's `url` and `checksums-url` in `sandbox/tools.lock`, run `scripts/pin-tools.sh --update` (downloads each artifact and refuses it unless its hash matches the project's published checksums file), review the diff, rebuild the image and run `tests/phase6/toolbox.test.mjs`. `scripts/pin-tools.sh --check` is offline and runs in CI; `--verify` re-downloads everything and compares (run it before a release). The installer fails the image build on any hash difference.
 - Not pinned by hash, and why: the Debian packages in the sandbox image (git, curl, sqlmap, ffuf and the rest) follow the pinned base image's Debian release, like `bubblewrap`; the Python tools are pinned by version only (`pip --require-hashes` would need a generated, per-architecture requirements file).
 - Harness: commit and push the change in the harness repository, check out that commit in `../deepseek-harness`, run `scripts/harness-lock.sh --update` (it refuses uncommitted changes and unpushed commits), commit `sandbox/harness.lock`. See [deploy-images.md](deploy-images.md).
@@ -50,7 +50,7 @@ The lock pins **one commit** of the harness repository: `repo=`, `commit=`, `dir
 
 | Job | Runs | Time budget |
 | --- | --- | --- |
-| `unit` | builds the gateway pages (`npm ci && npm run build`), then `tests/run.sh unit` on Node 24.22.3 | 15 min |
+| `unit` | builds the gateway pages (`npm ci && npm run build`), then `tests/run.sh unit` on Node 24.23.0 | 15 min |
 | `checks` | pin check, harness lock well-formed and clean (`dirty=no`, `repo=`), `sh -n` on every script, `docker compose config` | 10 min |
 | `images.yml` (own workflow, manual or `v*` tag) | harness from the locked commit, `build-harness.sh --locked`, `publish-images.sh`: five images pushed, digests out | 60 min, never run yet |
 | `images` | builds gateway, runner, llm-proxy and egress-proxy | 20 min |

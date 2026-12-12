@@ -5,7 +5,7 @@ Date: 2026-11-26. Written for [plan-phase-6.md](plan-phase-6.md), which makes cy
 ## Environment of the measurements
 
 - **Host:** the Lima VM `dsh-linux` on an Apple Silicon Mac: **aarch64** (`uname -m` reports `aarch64` in the container). gVisor (`runsc`) is registered next to `runc`. A production host will probably be x86_64: tool availability differs by architecture (see "Architecture" below), so every availability and size figure below is for aarch64 Debian.
-- **Image base:** `node:24.22.3-slim` (the pinned digest used by `sandbox/Dockerfile`), Debian 12 (bookworm).
+- **Image base:** `node:24.23.0-slim` (the pinned digest used by `sandbox/Dockerfile`; it was `24.22.3-slim` when this was written), Debian 12 (bookworm).
 - **How the probes ran:** a throwaway image (the base plus `bubblewrap` and the candidate tools), run with the same options the runner uses for a sandbox: `--runtime=runsc`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--read-only`, a `/tmp` tmpfs with `exec`, a writable `/workspace` volume, a non-root user (uid 1001), on an **internal** Docker network (no route off the host). The probe images, network and volume were removed afterwards. The probes ran as a plain shell script, not through the harness's own confined shell tool; the harness's bubblewrap layer sits on top of these limits and was not re-measured here (see "Not verified").
 
 ## Verified: what runs and what does not (aarch64, gVisor, sandbox options)

@@ -1,7 +1,7 @@
 # Sandbox image: the pre-built local deepseek-harness plus the entrypoint. Fast to build.
 # The harness is built separately (and only when needed) by scripts/build-harness.sh,
 # which fills sandbox/.harness-dist/.
-FROM node:24.22.3-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+FROM node:24.23.0-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 COPY .harness-dist/ /opt/dsh/
 # A release build (scripts/publish-images.sh, CI) sets REQUIRE_CLEAN_HARNESS=1 and fails here unless the harness came from a commit
 # (BUILD_INFO says dirty=no), so an image made from someone's working tree cannot be published by mistake (docs/security-review.md, SEC-12).
