@@ -11,7 +11,7 @@ gateway --Bearer <ADMIN_SECRET>----> llm-proxy admin socket (/run/llm-admin/admi
 ## Behaviour
 
 - **API for sandboxes:** OpenAI-compatible `POST /v1/chat/completions` (JSON and SSE streaming) and `GET /v1/models`. Anything else is 404.
-- **Auth:** `Authorization: Bearer dshu_...`. Tokens are stored as SHA-256 hashes; one active token per user. Issuing a token for a user revokes the previous one.
+- **Auth:** `Authorization: Bearer dshu_...`. Tokens are stored as SHA-256 hashes; one active token per **sandbox**. Issuing a token for a sandbox revokes that sandbox's previous token and no other. A user's first sandbox has the user's id and uses the original one-row-per-user table; every further sandbox has a row in `sandbox_tokens` (a rolled-back release still works with both). Quotas, limits and usage are per **user**, whichever of their sandboxes made the call ([../docs/plan-multi-sandbox.md](../docs/plan-multi-sandbox.md)).
 - **Quota:** input + output tokens per UTC day and per UTC month, per user. An exhausted user gets `429` with `error.code = "quota_exceeded"`, a message with the reset time, and `Retry-After`; no provider request is made. Usage is read from the provider's `usage` field (streams get `stream_options.include_usage`); if the provider omits it, a byte-based estimate is charged. Failed provider calls are not charged; a client that disconnects mid-stream is charged for what was produced.
 - **Global budget:** `GLOBAL_DAILY_TOKEN_BUDGET` caps all users together per UTC day. Once it is used up every request gets `429` with `error.code = "budget_exhausted"` and `Retry-After` until midnight UTC, before any provider call. One heavy user can use it up for everyone, so the per-user quotas are what stop that.
 - **Limits:** per-user requests per minute and concurrent requests (`429` + `Retry-After`), request body size, output-token cap (`max_tokens` / `max_completion_tokens` is clamped, or set when absent), model allowlist, upstream timeout. A quota can be overshot by up to `MAX_CONCURRENT x MAX_OUTPUT_TOKENS`, because usage is only known after a call finishes.
@@ -24,8 +24,9 @@ Served only on a unix socket (`ADMIN_SOCKET`, default `/run/llm-admin/admin.sock
 
 | Route | Purpose |
 | --- | --- |
-| `POST /admin/tokens` `{userId}` | issue or rotate a user's token; the plaintext is returned once |
-| `DELETE /admin/tokens/:userId` | revoke (model access stops immediately) |
+| `POST /admin/tokens` `{userId, sandboxId?}` | issue or rotate one sandbox's token (`sandboxId` absent or equal to `userId`: the user's first sandbox); the plaintext is returned once |
+| `DELETE /admin/tokens/:userId` | revoke every sandbox of the user (model access stops immediately; suspension) |
+| `DELETE /admin/tokens/:userId/:sandboxId` | revoke one sandbox of the user; the others keep working |
 | `GET /admin/usage/:userId`, `GET /admin/usage` | usage, limits and reset times |
 | `GET /admin/activity` | `{ users: [{ userId, inflight, lastAt }] }`: users with a model request in flight or one that ended in the last 15 minutes (in memory; the gateway uses it to keep busy sandboxes running) |
 | `GET /admin/policy`, `PUT /admin/policy/:key` `{value, confirm?}`, `DELETE /admin/policy/:key` | the settings an admin may change (`src/policy.js`): quotas, the shared budget, rate limits, the output cap. The environment value is the default; an override is stored in the proxy's database, applied at once and kept across restarts; `0` (off or unlimited) needs `confirm: true`. `DELETE` restores the default |

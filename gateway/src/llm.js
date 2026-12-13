@@ -42,14 +42,22 @@ export class LlmProxyClient {
     return status === 204 ? null : JSON.parse(text);
   }
 
-  /** New token for the user; any previous token stops working. */
-  async issueToken(userId) {
-    const { token } = await this.#call('POST', '/admin/tokens', { userId });
+  /**
+   * New token for one sandbox of the user; that sandbox's previous token stops working and no other sandbox's does. `sandboxId`
+   * defaults to the user id (the user's first sandbox). Usage and quotas are counted per user whichever sandbox made the call.
+   */
+  async issueToken(userId, sandboxId = userId) {
+    const { token } = await this.#call('POST', '/admin/tokens', sandboxId === userId ? { userId } : { userId, sandboxId });
     if (!token) throw new Error('llm-proxy returned no token');
     return token;
   }
+  /** Cut off model access for every sandbox of the user (suspension). */
   revoke(userId) {
     return this.#call('DELETE', `/admin/tokens/${userId}`);
+  }
+  /** Cut off one sandbox of the user (deleting it); the others keep working. */
+  revokeSandbox(userId, sandboxId) {
+    return this.#call('DELETE', `/admin/tokens/${userId}/${sandboxId}`);
   }
   /** { users: [{ userId, inflight, lastAt }] } for users with a model request in flight or one in the last 15 minutes. */
   activity() {

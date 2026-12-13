@@ -6,7 +6,12 @@ import { windows } from './quota.js';
 
 const hash = (t) => createHash('sha256').update(t).digest('hex');
 
-/** Per-user tokens (stored hashed) and daily usage counters. */
+/**
+ * Tokens (stored hashed) and daily usage counters. Usage and quotas are always per USER. Tokens are per sandbox: a user's first
+ * sandbox has the same id as the user and keeps the original one-row-per-user `tokens` table (so a rolled-back release still
+ * works); every further sandbox of that user has a row in `sandbox_tokens`, so issuing a token for one sandbox never revokes
+ * another's.
+ */
 export class UsageStore {
   constructor(file) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -19,6 +24,14 @@ export class UsageStore {
         created_at INTEGER NOT NULL,
         revoked_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS sandbox_tokens (
+        sandbox_id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS sandbox_tokens_user ON sandbox_tokens (user_id);
       CREATE TABLE IF NOT EXISTS usage (
         user_id INTEGER NOT NULL,
         day TEXT NOT NULL,
@@ -46,23 +59,46 @@ export class UsageStore {
     this.db.prepare('DELETE FROM policy WHERE key = ?').run(key);
   }
 
-  /** Issue a fresh token for the user, invalidating any previous one. The plaintext is returned once. */
-  issueToken(userId, now = Date.now()) {
+  /**
+   * Issue a fresh token for a sandbox of the user, invalidating that sandbox's previous one (and no other). `sandboxId` defaults to
+   * the user id: the user's first sandbox. The plaintext is returned once.
+   */
+  issueToken(userId, now = Date.now(), sandboxId = userId) {
     const token = `dshu_${randomBytes(32).toString('base64url')}`;
+    if (sandboxId === userId) {
+      this.db
+        .prepare(
+          `INSERT INTO tokens (user_id, token_hash, created_at, revoked_at) VALUES (?, ?, ?, NULL)
+           ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL`,
+        )
+        .run(userId, hash(token), now);
+      return token;
+    }
     this.db
       .prepare(
-        `INSERT INTO tokens (user_id, token_hash, created_at, revoked_at) VALUES (?, ?, ?, NULL)
-         ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL`,
+        `INSERT INTO sandbox_tokens (sandbox_id, user_id, token_hash, created_at, revoked_at) VALUES (?, ?, ?, ?, NULL)
+         ON CONFLICT(sandbox_id) DO UPDATE SET user_id = excluded.user_id, token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL`,
       )
-      .run(userId, hash(token), now);
+      .run(sandboxId, userId, hash(token), now);
     return token;
   }
+  /** Cut off every sandbox of the user (suspension). */
   revoke(userId, now = Date.now()) {
     this.db.prepare('UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, userId);
+    this.db.prepare('UPDATE sandbox_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, userId);
   }
+  /** Cut off one sandbox of the user (deleting it); the user's other sandboxes keep working. */
+  revokeSandbox(userId, sandboxId, now = Date.now()) {
+    if (sandboxId === userId) this.db.prepare('UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, userId);
+    else this.db.prepare('UPDATE sandbox_tokens SET revoked_at = ? WHERE sandbox_id = ? AND user_id = ? AND revoked_at IS NULL').run(now, sandboxId, userId);
+  }
+  /** The user a token belongs to (metering and quotas are per user), or null for an unknown or revoked token. */
   userByToken(token) {
     if (!token) return null;
-    const row = this.db.prepare('SELECT user_id FROM tokens WHERE token_hash = ? AND revoked_at IS NULL').get(hash(token));
+    const h = hash(token);
+    const row =
+      this.db.prepare('SELECT user_id FROM tokens WHERE token_hash = ? AND revoked_at IS NULL').get(h) ??
+      this.db.prepare('SELECT user_id FROM sandbox_tokens WHERE token_hash = ? AND revoked_at IS NULL').get(h);
     return row ? Number(row.user_id) : null;
   }
 
@@ -113,7 +149,7 @@ export class UsageStore {
 
   /** Per-user totals for scripts/usage.sh. */
   allUsed(now = Date.now()) {
-    const ids = this.db.prepare('SELECT user_id FROM tokens UNION SELECT user_id FROM usage ORDER BY user_id').all();
+    const ids = this.db.prepare('SELECT user_id FROM tokens UNION SELECT user_id FROM sandbox_tokens UNION SELECT user_id FROM usage ORDER BY user_id').all();
     return ids.map((r) => ({ userId: Number(r.user_id), ...this.used(Number(r.user_id), now) }));
   }
 }

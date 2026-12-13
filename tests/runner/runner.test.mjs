@@ -316,6 +316,25 @@ test('each user gets their own internal network; the sandbox joins only that one
   });
 });
 
+test('two sandboxes of one user (ids 1 and 1000001) each get their own network and volumes, and the shared services reach both (docs/plan-multi-sandbox.md)', async () => {
+  const KEY_1 = '0123456789abcdef';
+  const KEY_2 = 'fedcba9876543210';
+  await withRunner(async ({ client, docker }) => {
+    await client.create(1, 'dshu_first', KEY_1);
+    docker.state.exists = false; // the fake models one container at a time
+    await client.create(1_000_001, 'dshu_second', KEY_2);
+    assert.deepEqual(Object.keys(docker.state.nets).sort(), ['dsh-net-1', 'dsh-net-1000001'], 'one network per sandbox, not per user');
+    assert.equal(docker.created[0].spec.HostConfig.NetworkMode, 'dsh-net-1');
+    assert.equal(docker.created[1].spec.HostConfig.NetworkMode, 'dsh-net-1000001', 'the second sandbox is not on the first one\'s network, so it cannot reach it');
+    assert.deepEqual(docker.created[1].spec.HostConfig.Binds, [`dsh-data-1000001-${KEY_2}:/data/dsh`, `dsh-ws-1000001-${KEY_2}:/workspace`]);
+    const mounted = docker.created.map((c) => c.spec.HostConfig.Binds.map((b) => b.split(':')[0]));
+    assert.ok(mounted[0].every((v) => !mounted[1].includes(v)), 'no volume is shared');
+    assert.equal(docker.created[1].name, 'dsh-sbx-1000001');
+    assert.equal(docker.created[1].spec.Labels['dsh-cloud.vkey'], KEY_2);
+    for (const net of Object.values(docker.state.nets)) assert.deepEqual(Object.values(net.Containers).map((c) => c.aliases[0]).sort(), ['gateway', 'llm-proxy'], 'both services are attached to each');
+  });
+});
+
 test('gateway and llm-proxy are attached to the user network under their role as DNS alias', async () => {
   await withRunner(async ({ client, docker }) => {
     await client.create(1, 'dshu_a');
@@ -474,6 +493,25 @@ test('GET /v1/usage: bytes per user over both volumes; ignores other volumes and
     assert.equal(r.status, 200);
     assert.deepEqual((await r.json()).sort((a, b) => a.userId - b.userId), [{ userId: 1, key: '', bytes: 500 }, { userId: 2, key: '', bytes: 7 }]);
     assert.equal((await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${SECRET}` } })).status, 405);
+  } finally {
+    server.close();
+  }
+});
+
+test('GET /v1/usage: a sandbox from the extra range is its own row, apart from the user\'s original one', async () => {
+  const docker = fakeDocker();
+  docker.volumes = async () => [
+    { Name: 'dsh-data-1-0123456789abcdef', Size: 100 }, { Name: 'dsh-ws-1-0123456789abcdef', Size: 200 },
+    { Name: 'dsh-data-1000001-fedcba9876543210', Size: 5 }, { Name: 'dsh-ws-1000001-fedcba9876543210', Size: 6 },
+  ];
+  const server = createRunner({ cfg: cfgOf(), docker, log: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/v1/usage`, { headers: { authorization: `Bearer ${SECRET}` } });
+    assert.deepEqual((await r.json()).sort((a, b) => a.userId - b.userId), [
+      { userId: 1, key: '0123456789abcdef', bytes: 300 },
+      { userId: 1000001, key: 'fedcba9876543210', bytes: 11 },
+    ]);
   } finally {
     server.close();
   }

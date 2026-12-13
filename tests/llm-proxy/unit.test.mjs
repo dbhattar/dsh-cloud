@@ -808,3 +808,80 @@ test('policy routes: list, change, reset over the admin socket; the change takes
     await h.close();
   }
 });
+
+// ---- several sandboxes per user (docs/plan-multi-sandbox.md): a token per sandbox, usage and quotas per user ----
+
+test('store: a second sandbox of a user has its own token; issuing it revokes nobody else, and every token meters to the user', () => {
+  const s = new UsageStore(':memory:');
+  const first = s.issueToken(5); // the user's first sandbox: its id is the user id
+  const second = s.issueToken(5, Date.now(), 1_000_001);
+  const third = s.issueToken(5, Date.now(), 1_000_002);
+  const other = s.issueToken(6);
+  assert.equal(s.userByToken(first), 5, 'issuing a sandbox token did not revoke the first');
+  assert.equal(s.userByToken(second), 5);
+  assert.equal(s.userByToken(third), 5);
+  const second2 = s.issueToken(5, Date.now(), 1_000_001);
+  assert.equal(s.userByToken(second), null, 'reissue replaces that sandbox only');
+  assert.equal(s.userByToken(second2), 5);
+  assert.equal(s.userByToken(third), 5, 'a sibling sandbox is untouched');
+  assert.equal(s.userByToken(first), 5);
+  for (const t of [first, second2, third]) assert.ok(!s.db.prepare('SELECT token_hash FROM sandbox_tokens UNION SELECT token_hash FROM tokens').all().some((r) => r.token_hash === t), 'plaintext never stored');
+  assert.equal(s.userByToken(other), 6);
+});
+
+test('store: revokeSandbox cuts one sandbox; revoke cuts them all (suspension) and no other user', () => {
+  const s = new UsageStore(':memory:');
+  const first = s.issueToken(5);
+  const second = s.issueToken(5, Date.now(), 1_000_001);
+  const third = s.issueToken(5, Date.now(), 1_000_002);
+  const other = s.issueToken(6, Date.now(), 1_000_003);
+  s.revokeSandbox(5, 1_000_001);
+  assert.equal(s.userByToken(second), null);
+  assert.equal(s.userByToken(first), 5);
+  assert.equal(s.userByToken(third), 5);
+  s.revokeSandbox(6, 1_000_002); // not this user's sandbox: nothing happens
+  assert.equal(s.userByToken(third), 5, 'a sandbox id is only revoked together with its owner');
+  s.revokeSandbox(5, 5); // the first sandbox is the user-id row
+  assert.equal(s.userByToken(first), null);
+  assert.equal(s.userByToken(third), 5);
+  s.revoke(5);
+  assert.equal(s.userByToken(third), null, 'suspending a user cuts every sandbox');
+  assert.equal(s.userByToken(other), 6, 'another user is untouched');
+});
+
+test('proxy: tokens of two sandboxes both work, share one user quota, and the admin API issues and revokes them separately', async () => {
+  const h = await harness({ env: { DAILY_TOKEN_QUOTA: '100' } });
+  try {
+    const a = await (await h.adminCall('/admin/tokens', 'POST', { userId: 5 })).json();
+    const b = await (await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: 1_000_001 })).json();
+    assert.ok(a.token && b.token && a.token !== b.token);
+    assert.equal((await h.chat(a.token)).status, 200, 'first sandbox');
+    assert.equal((await h.chat(b.token)).status, 200, 'second sandbox');
+    assert.equal(h.store.used(5).day, 60, 'both sandboxes are charged to the user (2 x 30 tokens)');
+    assert.equal((await h.chat(b.token)).status, 200, '90 of 100 used: still under the quota');
+    assert.equal((await h.chat(a.token)).status, 200, 'this call takes the user to 120');
+    assert.equal((await h.chat(a.token)).status, 429, 'the quota is the user\'s: over it, the first sandbox is refused');
+    assert.equal((await h.chat(b.token)).status, 429, 'and so is the second, though it made fewer calls itself');
+    assert.equal((await h.adminCall('/admin/tokens/5/1000001', 'DELETE')).status, 204);
+    assert.equal((await h.chat(b.token)).status, 401, 'the deleted sandbox is cut off');
+    assert.notEqual((await h.chat(a.token)).status, 401, 'the first sandbox still authenticates');
+    assert.equal((await h.adminCall('/admin/tokens/5', 'DELETE')).status, 204);
+    assert.equal((await h.chat(a.token)).status, 401, 'revoking the user cuts what is left');
+  } finally {
+    await h.close();
+  }
+});
+
+test('proxy admin API: a bad sandbox id is refused, and the usage route takes no extra path', async () => {
+  const h = await harness();
+  try {
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: 'x' })).status, 400);
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: -1 })).status, 400);
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: 12345678901 })).status, 400);
+    assert.equal((await h.adminCall('/admin/tokens/5/abc', 'DELETE')).status, 400);
+    assert.equal((await h.adminCall('/admin/usage/5')).status, 200);
+    assert.notEqual((await h.adminCall('/admin/usage/5/6')).status, 200, 'usage has no sandbox level');
+  } finally {
+    await h.close();
+  }
+});

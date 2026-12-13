@@ -83,8 +83,11 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       }
       const id = userId(String(body.userId));
       if (id === null) return fail(res, 400, 'invalid_request', 'userId must be a positive integer.');
-      audit('token.issue', { userId: id });
-      return sendJson(res, 200, { token: store.issueToken(id, now()) });
+      // A sandbox of this user other than the first (whose id is the user's): its token is separate, so issuing it revokes no other.
+      const sandboxId = body.sandboxId === undefined ? id : userId(String(body.sandboxId));
+      if (sandboxId === null) return fail(res, 400, 'invalid_request', 'sandboxId must be a positive integer.');
+      audit('token.issue', { userId: id, ...(sandboxId !== id ? { sandboxId } : {}) });
+      return sendJson(res, 200, { token: store.issueToken(id, now(), sandboxId) });
     }
     if (path === '/admin/activity' && req.method === 'GET') {
       // Users with a model request in flight or finished in the last 15 minutes (the gateway applies its own window).
@@ -114,16 +117,23 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       const days = Number(new URL(req.url, 'http://x').searchParams.get('days') ?? 14);
       return sendJson(res, 200, { days: store.dailySeries(days, now()), global: globalReport() });
     }
-    const m = /^\/admin\/(tokens|usage)(?:\/([^/]*))?$/.exec(path);
+    const m = /^\/admin\/(tokens|usage)(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(path);
     if (m?.[1] === 'tokens' && req.method === 'DELETE') {
       const id = userId(m[2]);
       if (id === null) return fail(res, 400, 'invalid_request', 'userId must be a positive integer.');
-      store.revoke(id, now());
-      audit('token.revoke', { userId: id });
+      if (m[3] === undefined) {
+        store.revoke(id, now()); // every sandbox of the user
+        audit('token.revoke', { userId: id });
+      } else {
+        const sandboxId = userId(m[3]);
+        if (sandboxId === null) return fail(res, 400, 'invalid_request', 'sandboxId must be a positive integer.');
+        store.revokeSandbox(id, sandboxId, now()); // one sandbox of the user
+        audit('token.revoke', { userId: id, sandboxId });
+      }
       res.writeHead(204).end();
       return;
     }
-    if (m?.[1] === 'usage' && req.method === 'GET') {
+    if (m?.[1] === 'usage' && req.method === 'GET' && m[3] === undefined) {
       if (m[2] === undefined) return sendJson(res, 200, store.allUsed(now()).map((u) => usageReport(u.userId, u, cfg, now())));
       const id = userId(m[2]);
       if (id === null) return fail(res, 400, 'invalid_request', 'userId must be a positive integer.');

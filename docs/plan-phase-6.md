@@ -50,7 +50,7 @@ The design below keeps the isolation model unchanged and builds the audience's n
 3. **Malicious material.** Samples and exploit code are stored in volumes we back up and host. Static handling only in v1; no execution of samples; a rule that nothing from a workspace is ever opened by an admin (already true: the admin panel shows no content).
 4. **Model behaviour.** Models may refuse routine defensive work or write poor exploit code; provider policies may restrict security content. **To verify** with representative prompts before promising anything (research note, "Not verified").
 5. **Hosting and legal.** The host's acceptable-use policy, export rules for security tools, and the legal framing of "authorised testing" are the owner's to settle with counsel. This document does not give legal advice.
-6. **One workspace per person.** Consultants work for several clients; mixing their material in one workspace is a confidentiality problem. See "Engagements".
+6. **One workspace per person.** Consultants work for several clients; mixing their material in one workspace is a confidentiality problem. See "Engagements". Several sandboxes per user, one per client with its own volumes and network, are designed in [plan-multi-sandbox.md](plan-multi-sandbox.md) (2026-12-12; part 1 built).
 
 ## Design
 
