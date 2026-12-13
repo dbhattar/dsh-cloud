@@ -4,6 +4,41 @@ import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { hashToken, newSessionToken } from './auth.js';
 
+/**
+ * Sandbox ids (docs/plan-multi-sandbox.md). A user's first sandbox has the SAME id as the user, so every container, volume and
+ * network that exists today keeps its name and a rolled-back release still finds it. Every further sandbox gets an id from this
+ * range up, from a counter that never hands out a number twice (a deleted sandbox's id is never reused, so a new sandbox can
+ * never be given the volumes a deleted one left behind). The ranges only meet after a million accounts; sign-up then fails
+ * loudly (the table's primary key) instead of two sandboxes sharing a name.
+ */
+export const FIRST_EXTRA_SANDBOX_ID = 1_000_000;
+export const SANDBOX_NAME_MAX = 60;
+
+const sandboxRow = (r, userId = Number(r.user_id)) => ({
+  id: Number(r.id),
+  userId,
+  name: r.name,
+  kind: r.kind,
+  volKey: r.vol_key ?? '', // '' for an account that predates volume keys: its volumes keep the old names (SEC-09)
+  createdAt: r.created_at,
+  original: Number(r.id) === userId, // the sandbox every account started with, whose id is the user's id
+});
+
+/** Why a sandbox change was refused: `code` is one of invalid_name, name_taken, not_found, last_sandbox. */
+export class SandboxError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The name as it will be stored (trimmed, inner whitespace collapsed), or null when it is empty, too long or holds control characters. */
+export function cleanSandboxName(name) {
+  if (typeof name !== 'string') return null;
+  const n = name.replace(/\s+/g, ' ').trim();
+  return n.length >= 1 && n.length <= SANDBOX_NAME_MAX && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(n) ? n : null;
+}
+
 const accountRow = (r) => ({ id: Number(r.id), email: r.email, createdAt: r.created_at, isAdmin: r.is_admin === 1, suspendedAt: r.suspended_at ?? null, lastActive: r.last_active ?? null });
 
 export class Store {
@@ -60,6 +95,18 @@ export class Store {
         confirmed_at INTEGER,
         invited_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS sandboxes (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'dsh',
+        vol_key TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS sandboxes_user ON sandboxes (user_id);
+      CREATE TABLE IF NOT EXISTS sandbox_seq (
+        id INTEGER PRIMARY KEY AUTOINCREMENT
+      );
       CREATE TABLE IF NOT EXISTS invites (
         code_hash TEXT PRIMARY KEY,
         note TEXT NOT NULL DEFAULT '',
@@ -81,6 +128,10 @@ export class Store {
     if (!columns.includes('suspended_at')) this.db.exec('ALTER TABLE users ADD COLUMN suspended_at INTEGER');
     if (!columns.includes('vol_key')) this.db.exec('ALTER TABLE users ADD COLUMN vol_key TEXT'); // NULL: an account that predates volume keys keeps the old volume names
     if (!columns.includes('mail_notices')) this.db.exec('ALTER TABLE users ADD COLUMN mail_notices INTEGER NOT NULL DEFAULT 1');
+    if (!columns.includes('active_sandbox_id')) this.db.exec('ALTER TABLE users ADD COLUMN active_sandbox_id INTEGER'); // NULL: the account's oldest sandbox
+    // Every account that has no sandbox row gets its original one: same id as the user, same volume key (or none), so nothing is renamed.
+    // Safe to run at every start; it also covers accounts created by a release that predates sandboxes (after a rollback and a new deploy).
+    this.db.exec("INSERT OR IGNORE INTO sandboxes (id, user_id, name, kind, vol_key, created_at) SELECT id, id, 'Workspace', 'dsh', vol_key, created_at FROM users");
   }
   addAudit({ ts = Date.now(), event, userId = null, ip = null, detail = {} }) {
     this.db.prepare('INSERT INTO audit (ts, event, user_id, ip, detail) VALUES (?, ?, ?, ?, ?)').run(ts, event, userId, ip, JSON.stringify(detail));
@@ -223,14 +274,96 @@ export class Store {
   }
   createUser(email, pwHash) {
     // The volume key makes this account's volume names unique even if user ids are ever reused (SEC-09). Random, made once, never shown.
-    const r = this.db
-      .prepare('INSERT INTO users (email, pw_hash, created_at, vol_key) VALUES (?, ?, ?, ?)')
-      .run(email, pwHash, Date.now(), randomBytes(8).toString('hex'));
-    return Number(r.lastInsertRowid);
+    // The account and its original sandbox are made together: either both exist or neither.
+    const now = Date.now();
+    const key = randomBytes(8).toString('hex');
+    this.db.exec('SAVEPOINT create_user');
+    try {
+      const r = this.db.prepare('INSERT INTO users (email, pw_hash, created_at, vol_key) VALUES (?, ?, ?, ?)').run(email, pwHash, now, key);
+      const id = Number(r.lastInsertRowid);
+      this.db.prepare("INSERT INTO sandboxes (id, user_id, name, kind, vol_key, created_at) VALUES (?, ?, 'Workspace', 'dsh', ?, ?)").run(id, id, key, now);
+      this.db.exec('RELEASE create_user');
+      return id;
+    } catch (e) {
+      this.db.exec('ROLLBACK TO create_user');
+      this.db.exec('RELEASE create_user');
+      throw e;
+    }
   }
   /** The account's volume key, or '' for one that predates keys (its volumes keep the old names). */
   volumeKey(userId) {
     return this.db.prepare('SELECT vol_key FROM users WHERE id = ?').get(userId)?.vol_key ?? '';
+  }
+
+  // ---- sandboxes: several per account (docs/plan-multi-sandbox.md). The runner, the proxy and the volumes name a sandbox by its id. ----
+
+  /** One account's sandboxes, oldest first. */
+  sandboxesOf(userId) {
+    return this.db.prepare('SELECT * FROM sandboxes WHERE user_id = ? ORDER BY created_at, id').all(userId).map((r) => sandboxRow(r));
+  }
+  /** One sandbox by id, or null. */
+  sandbox(id) {
+    const r = this.db.prepare('SELECT * FROM sandboxes WHERE id = ?').get(id);
+    return r ? sandboxRow(r) : null;
+  }
+  /** The account that owns a sandbox, or null. */
+  ownerOfSandbox(id) {
+    const r = this.db.prepare('SELECT user_id FROM sandboxes WHERE id = ?').get(id);
+    return r ? Number(r.user_id) : null;
+  }
+  /** The volume key of a sandbox ('' for an original one that predates keys; null when there is no such sandbox). */
+  volumeKeyOfSandbox(id) {
+    return this.sandbox(id)?.volKey ?? null;
+  }
+  /** Name check shared by create and rename: a clean name, free among this account's other sandboxes (compared without case). */
+  #checkName(userId, name, exceptId = null) {
+    const clean = cleanSandboxName(name);
+    if (clean === null) throw new SandboxError('invalid_name', `A sandbox name is 1 to ${SANDBOX_NAME_MAX} characters, without control characters.`);
+    const taken = this.sandboxesOf(userId).some((s) => s.id !== exceptId && s.name.toLowerCase() === clean.toLowerCase());
+    if (taken) throw new SandboxError('name_taken', 'You already have a sandbox with that name.');
+    return clean;
+  }
+  /** A further sandbox for the account. Its id and volume key are new (never a deleted sandbox's), so it starts empty. */
+  createSandbox(userId, { name, kind = 'dsh' }, now = Date.now()) {
+    if (!this.userById(userId)) throw new SandboxError('not_found', 'No such account.');
+    const clean = this.#checkName(userId, name);
+    const n = Number(this.db.prepare('INSERT INTO sandbox_seq DEFAULT VALUES').run().lastInsertRowid);
+    this.db.exec('DELETE FROM sandbox_seq'); // the counter's high-water mark stays (AUTOINCREMENT), so a number is never given out twice
+    const id = FIRST_EXTRA_SANDBOX_ID + n;
+    this.db.prepare('INSERT INTO sandboxes (id, user_id, name, kind, vol_key, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, userId, clean, kind, randomBytes(8).toString('hex'), now);
+    return this.sandbox(id);
+  }
+  renameSandbox(userId, id, name) {
+    const s = this.sandbox(id);
+    if (!s || s.userId !== userId) throw new SandboxError('not_found', 'No such sandbox.');
+    const clean = this.#checkName(userId, name, id);
+    this.db.prepare('UPDATE sandboxes SET name = ? WHERE id = ?').run(clean, id);
+    return this.sandbox(id);
+  }
+  /**
+   * Forget a sandbox (the caller removes its container, volumes, network and token first). The account's last sandbox cannot be
+   * deleted. If it was the active one, the oldest remaining one becomes active. Returns the sandbox that is active afterwards.
+   */
+  deleteSandbox(userId, id) {
+    const s = this.sandbox(id);
+    if (!s || s.userId !== userId) throw new SandboxError('not_found', 'No such sandbox.');
+    if (this.sandboxesOf(userId).length <= 1) throw new SandboxError('last_sandbox', 'A sandbox cannot be deleted while it is your only one.');
+    const wasActive = this.activeSandboxId(userId) === id;
+    this.db.prepare('DELETE FROM sandboxes WHERE id = ?').run(id);
+    if (wasActive) this.db.prepare('UPDATE users SET active_sandbox_id = NULL WHERE id = ?').run(userId);
+    return this.activeSandboxId(userId);
+  }
+  /** The sandbox this account's browser is routed to: the one it chose, else the oldest it has. null only if it has none. */
+  activeSandboxId(userId) {
+    const chosen = this.db.prepare('SELECT active_sandbox_id AS a FROM users WHERE id = ?').get(userId)?.a;
+    if (chosen !== null && chosen !== undefined && this.ownerOfSandbox(Number(chosen)) === userId) return Number(chosen);
+    return this.sandboxesOf(userId)[0]?.id ?? null;
+  }
+  /** Route the account's browser to one of its own sandboxes. */
+  setActiveSandbox(userId, id) {
+    if (this.ownerOfSandbox(id) !== userId) throw new SandboxError('not_found', 'No such sandbox.');
+    this.db.prepare('UPDATE users SET active_sandbox_id = ? WHERE id = ?').run(id, userId);
+    return id;
   }
   userByEmail(email) {
     return this.db.prepare('SELECT * FROM users WHERE email = ?').get(email);

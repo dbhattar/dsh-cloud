@@ -2,7 +2,7 @@
 
 `sandbox-runner` (phase 4, task B1). The only service that mounts the Docker socket. The gateway used to; now a compromised gateway can no longer ask Docker for arbitrary containers. Zero npm dependencies; Node >= 24.
 
-It builds the one container spec itself ([src/spec.js](src/spec.js)) from a user id and that user's llm-proxy token. Callers cannot choose the image, binds, capabilities, devices or privileged mode.
+It builds the one container spec itself ([src/spec.js](src/spec.js)) from a sandbox id and that sandbox's llm-proxy token. The id is an opaque positive number to the runner: for a user's first sandbox it equals the user id, for further ones it comes from the gateway's counter (from 1,000,000 up, [../docs/plan-multi-sandbox.md](../docs/plan-multi-sandbox.md)). The `:id` in every route, the `dsh-cloud.user` label, the container, volume and network names are that sandbox id; the runner never needs to know which user owns it. Callers cannot choose the image, binds, capabilities, devices or privileged mode.
 
 API on the compose network, which sandboxes never join (`Authorization: Bearer RUNNER_SECRET`, compared in constant time; `/healthz` is open):
 
@@ -26,7 +26,7 @@ Container hardening (B2): read-only rootfs with a 256 MB `/tmp` tmpfs (`exec` is
 
 ## Networks (C1)
 
-Each user gets an internal bridge network `dsh-net-<id>` (no default route, no published ports). The sandbox joins only that one. The runner also attaches the gateway and llm-proxy to it, found by the `dsh-cloud.role` label (set in compose) and given their role as a DNS alias, so `llm-proxy` still resolves inside the sandbox. Compose gives those two services new container ids whenever it recreates them, which drops them off every user network, so the runner re-attaches them at startup, every `RECONCILE_SECONDS` (15) and on every sandbox start.
+Each sandbox gets an internal bridge network `dsh-net-<id>` (so two sandboxes of one user cannot reach each other either) (no default route, no published ports). The sandbox joins only that one. The runner also attaches the gateway and llm-proxy to it, found by the `dsh-cloud.role` label (set in compose) and given their role as a DNS alias, so `llm-proxy` still resolves inside the sandbox. Compose gives those two services new container ids whenever it recreates them, which drops them off every user network, so the runner re-attaches them at startup, every `RECONCILE_SECONDS` (15) and on every sandbox start.
 
 **Fixed addresses and `ExtraHosts`.** gVisor sandboxes cannot use Docker's embedded DNS (`127.0.0.11`; the sandbox's own network stack does not see it), so names cannot come from DNS. The runner pins each shared service at a fixed IPv4 address on every user network: the top usable addresses of the network's subnet, counting down in the order of `SHARED_ROLES` (for `172.19.0.0/16`: gateway `172.19.255.254`, llm-proxy `172.19.255.253`). Docker hands out dynamic addresses from the bottom, so a sandbox never lands on one, whatever order things attach in. At creation the sandbox gets `ExtraHosts` for those names, which works under both runtimes. A recreated service returns at the same address, so existing sandboxes keep a valid `/etc/hosts`; a service found at a different (dynamic) address is moved. Subnets smaller than a /29, or IPv6-only, get no pinning. After recreating llm-proxy, a running sandbox may be unable to reach it for up to `RECONCILE_SECONDS` (15 s) until the runner re-attaches it.
 

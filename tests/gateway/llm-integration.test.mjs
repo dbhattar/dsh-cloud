@@ -142,6 +142,27 @@ test('LlmProxyClient sends the admin secret and maps the admin API', async () =>
   await assert.rejects(bad.usage(1), /401/);
 });
 
+test('LlmProxyClient: a token for a further sandbox names it, the first sandbox sends only the user id, and revoking one sandbox is its own call', async () => {
+  const seen = [];
+  const requestImpl = async (method, path, headers, body) => {
+    seen.push({ method, path, body: body ? JSON.parse(body) : undefined });
+    return method === 'POST' ? { status: 200, text: JSON.stringify({ token: 't' }) } : { status: 204, text: '' };
+  };
+  const c = new LlmProxyClient({ socketPath: '/x.sock', adminSecret: 'S', requestImpl });
+  await c.issueToken(4); // the user's first sandbox: the proxy treats an absent sandboxId as the user id, as the previous release's gateway sent it
+  await c.issueToken(4, 4);
+  await c.issueToken(4, 1_000_007);
+  await c.revokeSandbox(4, 1_000_007);
+  await c.revoke(4);
+  assert.deepEqual(seen.map((x) => [x.method, x.path, x.body]), [
+    ['POST', '/admin/tokens', { userId: 4 }],
+    ['POST', '/admin/tokens', { userId: 4 }],
+    ['POST', '/admin/tokens', { userId: 4, sandboxId: 1_000_007 }],
+    ['DELETE', '/admin/tokens/4/1000007', undefined],
+    ['DELETE', '/admin/tokens/4', undefined],
+  ]);
+});
+
 test('/gw/api/usage: requires a session, returns only the caller\'s usage, hides proxy failures', async () => {
   const store = new Store(':memory:');
   const a = store.createUser('a@x.co', 'x');
