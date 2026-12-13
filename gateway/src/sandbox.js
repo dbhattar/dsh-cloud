@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { DEFAULT_KIND, KINDS } from '../../common/kinds.js';
 import { SandboxProblem, classifyFailure, crashNotice, noticeFor, problemFor, shapeUsage, usageProblem, usageWarnings } from './states.js';
 
 /** Startup stages in order; the launching page renders these labels from /gw/api/status. */
@@ -22,7 +23,9 @@ const DISK_HOT_SECONDS = 30; // check this often while someone is within 20% of 
  * that belong to the person (storage, the running cap, model tokens) are counted over `sandboxIdsOf(owner)`.
  */
 export class SandboxManager {
-  constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '', ownerOf = (id) => id, sandboxIdsOf = (userId) => [userId] }) {
+  constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '', kindOf = () => DEFAULT_KIND, kinds = KINDS, ownerOf = (id) => id, sandboxIdsOf = (userId) => [userId] }) {
+    this.kindOf = kindOf; // sandbox id -> its kind ('dsh' unless it was created as another kind)
+    this.kinds = kinds; // the registry (common/kinds.js); a parameter so tests can add a kind
     this.volumeKeyOf = volumeKeyOf; // sandbox id -> its volume key, '' for one that predates keys (SEC-09)
     this.ownerOf = ownerOf; // sandbox id -> the user it belongs to (null if it no longer exists); a user's first sandbox has the user's id
     this.sandboxIdsOf = sandboxIdsOf; // user id -> ids of all their sandboxes
@@ -244,7 +247,7 @@ export class SandboxManager {
   async #create(userId) {
     const token = this.llm ? await this.llm.issueToken(this.ownerOf(userId) ?? userId, userId) : undefined;
     if (token) this.#audit('token.issue', userId);
-    await this.runner.create(userId, token, this.volumeKeyOf(userId));
+    await this.runner.create(userId, token, this.volumeKeyOf(userId), this.kindOf(userId));
     this.#audit('sandbox.create', userId);
   }
 
@@ -267,6 +270,13 @@ export class SandboxManager {
       // reused): it mounts that account's volumes. Never attach this user to it; remove the container (the volumes stay) and make theirs.
       this.log(`sandbox ${userId}: container belongs to another account's volumes, recreating`);
       this.#audit('sandbox.recreate', userId, { reason: 'volume_key' });
+      await this.runner.remove(userId);
+      info = null;
+    }
+    if (info && (info.kind ?? DEFAULT_KIND) !== this.kindOf(userId)) {
+      // Same cause as above (reused ids), or a kind that was changed by hand: never run one kind's container for another kind.
+      this.log(`sandbox ${userId}: container is a different kind, recreating`);
+      this.#audit('sandbox.recreate', userId, { reason: 'kind' });
       await this.runner.remove(userId);
       info = null;
     }
@@ -297,19 +307,19 @@ export class SandboxManager {
     const startedAt = info.startedAt;
     this.touch(userId);
 
+    const def = Object.hasOwn(this.kinds, this.kindOf(userId)) ? this.kinds[this.kindOf(userId)] : undefined;
+    if (!def) throw new Error(`sandbox ${userId} has an unknown kind: ${this.kindOf(userId)}`);
+    const connect = this.#connectors[def.connect];
+    if (!connect) throw new Error(`sandbox kind ${def.id} has no way to connect (${def.connect})`);
+    const port = this.portOf(userId);
     const deadline = Date.now() + this.cfg.startTimeoutSeconds * 1000;
     let lastErr = 'timed out waiting for dsh to start';
     while (Date.now() < deadline) {
       const cur = await this.runner.info(userId);
       if (!cur?.running) throw new Error('sandbox container exited during startup');
       try {
-        const logs = await this.runner.logs(userId, 100);
-        const tokens = [...logs.matchAll(/[?&]token=([A-Za-z0-9_-]+)/g)];
-        if (tokens.length) {
-          this.setStage(userId, 'connect');
-          const cookie = await this.#exchange(name, tokens.at(-1)[1]);
-          return { cookie, startedAt, checkedAt: Date.now(), host: name, port: this.cfg.sandboxPort };
-        }
+        const cookie = await connect(userId, name, port);
+        if (cookie !== null) return { cookie, startedAt, checkedAt: Date.now(), host: name, port };
       } catch (e) {
         lastErr = e.message;
       }
@@ -317,6 +327,27 @@ export class SandboxManager {
     }
     throw new Error(lastErr);
   }
+
+  /** The port the sandbox's web UI listens on: its kind's, or the gateway's `sandboxPort` setting (the harness's). */
+  portOf(id) {
+    const k = this.kindOf(id);
+    return (Object.hasOwn(this.kinds, k) ? this.kinds[k].port : undefined) ?? this.cfg.sandboxPort;
+  }
+
+  /**
+   * How the gateway signs in to a sandbox once it is up, by the kind's `connect` (common/kinds.js). Each returns the auth cookie as
+   * "name=value", or null when the sandbox is not ready yet (it is called again until the start timeout); a throw is a failed attempt.
+   */
+  #connectors = {
+    // The harness prints a one-time sign-in link to its console; the token in it is exchanged for the cookie.
+    'harness-token': async (id, host, port) => {
+      const logs = await this.runner.logs(id, 100);
+      const tokens = [...logs.matchAll(/[?&]token=([A-Za-z0-9_-]+)/g)];
+      if (!tokens.length) return null;
+      this.setStage(id, 'connect');
+      return this.#exchange(host, tokens.at(-1)[1], port);
+    },
+  };
 
   /**
    * The operator's cap on how many of one person's sandboxes run at once (MAX_RUNNING_PER_USER). Starting one while the cap is reached
@@ -521,12 +552,12 @@ export class SandboxManager {
   }
 
   /** GET /?token=T against the sandbox; returns "name=value" of the auth cookie it sets. */
-  #exchange(host, token) {
+  #exchange(host, token, port = this.cfg.sandboxPort) {
     return new Promise((resolve, reject) => {
       const req = http.request(
         {
           host,
-          port: this.cfg.sandboxPort,
+          port,
           path: `/?token=${token}`,
           headers: { host: this.cfg.publicHost },
           timeout: 5000,

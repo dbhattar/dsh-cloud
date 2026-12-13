@@ -1,4 +1,12 @@
 import { secretProblem } from '../../common/secret.js';
+import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
+/** ENABLED_KINDS: comma-separated kind ids; the default kind is always included, a name that is not a registered kind is an error. */
+function enabledKinds(value) {
+  const names = (value ?? '').split(',').map((k) => k.trim()).filter(Boolean);
+  for (const k of names) if (!isKind(k)) throw new Error(`ENABLED_KINDS names "${k}", which is not a sandbox kind (known: ${Object.keys(KINDS).join(', ')})`);
+  return [...new Set([DEFAULT_KIND, ...names])];
+}
+
 export function loadConfig(env = process.env) {
   const publicUrl = env.PUBLIC_URL;
   if (!publicUrl) throw new Error('PUBLIC_URL is required (e.g. https://localhost/)');
@@ -42,6 +50,8 @@ export function loadConfig(env = process.env) {
     // Capacity and abuse limits; 0 turns each off.
     maxRunningSandboxes: int('MAX_RUNNING_SANDBOXES', 0),
     maxRunningPerUser: int('MAX_RUNNING_PER_USER', 1), // how many of one person's sandboxes run at once; 0 = no cap
+    // Kinds of sandbox people may create besides the harness's own, which is always on (common/kinds.js). Unknown names refuse to start.
+    enabledKinds: enabledKinds(env.ENABLED_KINDS),
     maxSandboxesPerUser: int('MAX_SANDBOXES_PER_USER', 25), // how many one person may create; 0 = no cap
     evictAfterIdleSeconds: int('EVICT_AFTER_IDLE_SECONDS', 300), // when full, only sandboxes idle this long may be stopped for a newcomer
     // The waiting room: when full and nothing can be stopped, a newcomer waits in line up to this long and is started as a place

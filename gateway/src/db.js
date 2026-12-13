@@ -316,6 +316,10 @@ export class Store {
   volumeKeyOfSandbox(id) {
     return this.sandbox(id)?.volKey ?? null;
   }
+  /** The kind of a sandbox ('dsh' unless it was created as another kind; null when there is no such sandbox). */
+  kindOfSandbox(id) {
+    return this.sandbox(id)?.kind ?? null;
+  }
   /** Name check shared by create and rename: a clean name, free among this account's other sandboxes (compared without case). */
   #checkName(userId, name, exceptId = null) {
     const clean = cleanSandboxName(name);

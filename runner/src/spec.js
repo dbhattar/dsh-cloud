@@ -5,6 +5,8 @@ export const LLM_LABEL = 'dsh-cloud.llm';
 export const LLM_LABEL_VALUE = 'proxy-v1';
 
 import { networkName } from './network.js';
+import { DEFAULT_KIND } from '../../common/kinds.js';
+import { SPEC_KINDS } from './kinds.js';
 
 export const containerName = (userId) => `dsh-sbx-${userId}`;
 
@@ -12,6 +14,8 @@ export const containerName = (userId) => `dsh-sbx-${userId}`;
 export const VOLUME_KEY_LABEL = 'dsh-cloud.vkey';
 /** 16 lower-case hex characters, made by the gateway when the account is created. */
 export const VOLUME_KEY = /^[0-9a-f]{16}$/;
+/** Container label holding the sandbox's kind. Left off for the default kind, so containers made before kinds existed already match. */
+export const KIND_LABEL = 'dsh-cloud.kind';
 
 /**
  * The two volume names of an account. The user id alone is not a safe name: ids start at 1 again on a new or older database, and
@@ -25,55 +29,35 @@ export const volumeNames = (userId, volumeKey = '') => {
 };
 
 /**
- * Web access goes through the egress proxy only. NODE_USE_ENV_PROXY makes Node's own fetch/http honour the
- * variables; the internal services are listed in NO_PROXY so model traffic never detours through the proxy.
+ * The one container spec the runner will create. It takes a sandbox id, that sandbox's llm-proxy token, its volume key and its kind
+ * and nothing else, so no caller can add binds, capabilities, devices or privileged mode. `hosts` is { name: address } computed by
+ * the runner for the shared services (see Networks). The kind chooses the image, environment, mount points and resource limits
+ * (runner/src/kinds.js); the hardening below is the same for every kind and is not something a kind can switch off.
  */
-function proxyEnv(cfg) {
-  if (!cfg.egressProxyUrl) return [];
-  const noProxy = ['localhost', '127.0.0.1', ...cfg.sharedRoles.filter((r) => r !== 'egress-proxy')].join(',');
-  return [
-    `HTTP_PROXY=${cfg.egressProxyUrl}`, `HTTPS_PROXY=${cfg.egressProxyUrl}`,
-    `http_proxy=${cfg.egressProxyUrl}`, `https_proxy=${cfg.egressProxyUrl}`,
-    `NO_PROXY=${noProxy}`, `no_proxy=${noProxy}`,
-    'NODE_USE_ENV_PROXY=1',
-  ];
-}
-
-/**
- * The one container spec the runner will create. It takes a user id and that user's llm-proxy token
- * and nothing else, so no caller can add binds, capabilities, devices or privileged mode. `hosts` is
- * { name: address } computed by the runner for the shared services (see Networks).
- */
-export function buildSpec(cfg, userId, llmToken, hosts = {}, volumeKey = '') {
+export function buildSpec(cfg, userId, llmToken, hosts = {}, volumeKey = '', kind = DEFAULT_KIND, kinds = SPEC_KINDS) {
+  const k = Object.hasOwn(kinds, kind) ? kinds[kind] : undefined; // own entries only: `__proto__` is not a kind
+  if (!k) throw new Error(`unknown sandbox kind: ${kind}`);
   const vol = volumeNames(userId, volumeKey);
+  const lim = k.limits(cfg);
   return {
-    Image: cfg.sandboxImage,
-    Env: [
-      `DSH_PUBLIC_URL=${cfg.publicUrl}`,
-      `DSH_TRUSTED_HOST=${cfg.trustedHost}`,
-      ...(llmToken ? [`LLM_PROXY_TOKEN=${llmToken}`, `LLM_BASE_URL=${cfg.llmProxyUrl}/v1`] : []),
-      `DSH_DEFAULT_MODEL=${cfg.defaultModel}`,
-      ...(cfg.modelDisplayName ? [`DSH_MODEL_NAME=${cfg.modelDisplayName}`] : []),
-      `DSH_MODEL_MAX_TOKENS=${cfg.modelMaxOutputTokens}`,
-      `DSH_SHOW_SIGN_IN=${cfg.showHarnessSignIn}`,
-      ...proxyEnv(cfg),
-    ],
-    Labels: { [LABEL]: String(userId), ...(llmToken ? { [LLM_LABEL]: LLM_LABEL_VALUE } : {}), ...(volumeKey ? { [VOLUME_KEY_LABEL]: volumeKey } : {}) },
+    Image: k.image(cfg),
+    Env: k.env(cfg, { llmToken }),
+    Labels: { [LABEL]: String(userId), ...(llmToken ? { [LLM_LABEL]: LLM_LABEL_VALUE } : {}), ...(volumeKey ? { [VOLUME_KEY_LABEL]: volumeKey } : {}), ...(kind !== DEFAULT_KIND ? { [KIND_LABEL]: kind } : {}) },
     HostConfig: {
-      Binds: [`${vol.data}:/data/dsh`, `${vol.ws}:/workspace`],
+      Binds: [`${vol.data}:${k.mounts.data}`, `${vol.ws}:${k.mounts.ws}`],
       NetworkMode: networkName(userId),
       // Names of the shared services, from /etc/hosts: gVisor sandboxes cannot use Docker's embedded DNS.
       ExtraHosts: Object.entries(hosts).map(([name, ip]) => `${name}:${ip}`),
-      Memory: cfg.sandboxMemoryMb * 1024 * 1024,
-      MemorySwap: cfg.sandboxMemoryMb * 1024 * 1024, // equal to Memory: no swap, so the limit is real
-      NanoCpus: Math.round(cfg.sandboxCpus * 1e9),
-      PidsLimit: cfg.sandboxPids,
+      Memory: lim.memoryMb * 1024 * 1024,
+      MemorySwap: lim.memoryMb * 1024 * 1024, // equal to Memory: no swap, so the limit is real
+      NanoCpus: Math.round(lim.cpus * 1e9),
+      PidsLimit: lim.pids,
       // Per-process cap only. A nproc ulimit would be counted per host UID, shared by every sandbox
       // (they all run as the same image user), so PidsLimit is what bounds processes per container.
-      Ulimits: [{ Name: 'nofile', Soft: cfg.sandboxNofile, Hard: cfg.sandboxNofile }],
+      Ulimits: [{ Name: 'nofile', Soft: lim.nofile, Hard: lim.nofile }],
       ReadonlyRootfs: true, // only the two volumes and the tmpfs below are writable
       // `exec` is required: Docker mounts tmpfs noexec by default, and the harness dlopen()s its native binding from /tmp.
-      Tmpfs: { '/tmp': `rw,exec,nosuid,nodev,size=${cfg.sandboxTmpMb}m` },
+      Tmpfs: { '/tmp': `rw,exec,nosuid,nodev,size=${lim.tmpMb}m` },
       CapDrop: ['ALL'],
       // No seccomp entry on purpose: Docker applies its default profile. Never add `seccomp=unconfined`.
       SecurityOpt: ['no-new-privileges'],

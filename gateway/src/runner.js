@@ -21,13 +21,13 @@ export class RunnerClient {
     return { status: res.status, data: res.status === 204 ? null : await res.json() };
   }
 
-  /** { running, startedAt, llmManaged, volumeKey, exitCode, oomKilled }, or null when the user has no container. */
+  /** { running, startedAt, llmManaged, volumeKey, kind, exitCode, oomKilled }, or null when the user has no container. */
   async info(userId) {
     return (await this.#call('GET', `/${userId}`, { allow: [404] })).data;
   }
   /** Create (not start) the user's container; the runner builds the spec from the id and token alone. */
-  async create(userId, llmToken, volumeKey = '') {
-    await this.#call('POST', `/${userId}`, { body: { ...(llmToken ? { llmToken } : {}), ...(volumeKey ? { volumeKey } : {}) } });
+  async create(userId, llmToken, volumeKey = '', kind = 'dsh') {
+    await this.#call('POST', `/${userId}`, { body: { ...(llmToken ? { llmToken } : {}), ...(volumeKey ? { volumeKey } : {}), ...(kind !== 'dsh' ? { kind } : {}) } });
   }
   /** Rejects with a message containing "stale_network" if the container's network was recreated. */
   async start(userId) {
@@ -54,7 +54,7 @@ export class RunnerClient {
     if (!res.ok) throw new Error(`runner GET /v1/usage -> ${res.status}`);
     return res.json();
   }
-  /** [{ userId, running }] for every sandbox container. */
+  /** [{ userId, running, kind }] for every sandbox container. */
   async list() {
     return (await this.#call('GET', '')).data;
   }
