@@ -78,13 +78,34 @@ Do not start building an ARTEX kind yet. First decide the policy questions in "T
 **What this changes.** Option B is **technically feasible**: ARTEX runs in a locked-down gVisor container with the tools it needs, on a database that also runs unprivileged, and the gateway can complete its first-run setup. Four things must be accepted or built, none of which the spike hid:
 
 1. **Its own agent isolation is off** (`ARTEX_ALLOW_UNISOLATED=1`), and ARTEX's banner says so on every page for the user. Our sandbox becomes the only boundary. That matches the harness (the agent has full run of its own sandbox, and the blast radius is that user's sandbox), but it is a deliberate departure from ARTEX's default, and the owner should read the banner's wording before agreeing.
-2. **A database next to the panel.** The registry builds one container per sandbox. Options: extend the registry with a sidecar container, or build one derived image that adds PostgreSQL and a small supervisor, with the database files on the data volume. The second keeps "one sandbox, one container" and needs the image and its supervisor tested. **Not tried.**
+2. **A database next to the panel.** Done as one derived image with a supervisor, so "one sandbox, one container" holds: see "The ARTEX sandbox image" below.
 3. **The size and the memory.** An 8.8 GB image per host (pulled once, not per user) on a VM with 11 GB free is tight today; the default 1 GB limit is below the 657 MB-after-one-page peak plus the database and any real task, so this kind needs its own limits (the registry has `limits()` for this).
 4. **The browser sign-in bridge, the egress policy and the long-scan behaviour** from [the earlier answer](plan-sandbox-kinds-questions.md) are still design, not measurement.
 
+## The ARTEX sandbox image (built and measured, 2026-12-13)
+
+`sandbox-artex/` holds a derived image: the ARTEX image above, **unchanged and pinned by digest**, plus Debian's PostgreSQL and `sandbox-artex/entrypoint.sh`, a supervisor, so one sandbox is still one container (the answer to point 2 above). `scripts/artex-smoke.sh` builds it and checks it the way the runner would run a sandbox; it passed on the Lima VM (`runsc`, read-only root, no capabilities, internal network, named volumes). What it showed:
+
+- **One container, unprivileged.** uid 10001, no effective capabilities. The supervisor starts PostgreSQL (data under `/data/artex/pg`), waits for it, creates the `artex` database once, starts ARTEX against it on `127.0.0.1`, and ends the container when either ends, so the gateway's crash watchdog sees a crash and restarts it. A stop request stops ARTEX first, then the database with `pg_ctl stop -m fast`: **a stop took 1.3 s and exited 0**.
+- **State survives a restart.** The database, ARTEX's signing and secret keys (`/data/artex/keys`) and its data (`/app/data`) are on the two volumes. After stop and start: setup still done, the same password signs in (the user name is `ARTEX`), and the database is not created again.
+- **PostgreSQL 15, not 16.** ARTEX documents 16; Debian bookworm, which the base image is built on, ships 15. ARTEX's migrations ran with no errors and the API worked, but only the checks in the script were run; nothing was run against 16-specific behaviour, and a real task was not run.
+- **Idle size.** About 160 MB of memory in total (ARTEX plus the database), 67 processes, with a 1 GB limit. The image is **9.07 GB**.
+- **Passwords.** The database password is made once from `/dev/urandom`, stored mode 600 on the volume, and never printed (checked in the log). An agent running inside the sandbox can read it, as the isolation banner says.
+- **The sign-in is the same as before:** a one-time setup token in the log, `POST /api/auth/init`, then a token for `Authorization: Bearer`. The bridge that puts that token into the page is still not built.
+
+**Three things that went wrong on the way, worth keeping:**
+
+1. **A fresh named volume is root-owned**, so the first start failed with `mkdir: cannot create directory '/data/artex/keys': Permission denied`. The image now creates and owns `/data/artex` and `/app/data` (the base image declares `/app/data` as a volume but the directory does not exist in the image).
+2. **`kill -INT` to a background job does not work in a non-interactive shell** (such jobs start with SIGINT ignored), so the first version of the shutdown hung. A test caught it; the supervisor now stops the database with `pg_ctl`.
+3. **The Lima VM's disk filled to 100%** during the first build: pulling the 8.8 GB base left a failed build's layers in Docker's build cache (12.5 GB in all), with the live stack running on the same disk. It was recovered by pruning the build cache, which the owner approved; nothing but cache was removed and the stack stayed healthy. **Check `docker system df` and the free space before building this image** (the script says so). The VM has a 38 GB disk.
+
+**Tests.** `tests/sandbox/artex-entrypoint.test.mjs` (6 tests, stub programs, no Docker): first start, second start, stop order, either process dying, a database that is never ready, and that the password is never printed. Checked to fail: printing the password and skipping the readiness wait each make it fail; the `kill -INT` version hung. `tests/scripts/artex-smoke.test.mjs` (4 tests, a fake `docker`): the refusals (no docker, no daemon, no gVisor, the container already exists) and that `--clean` touches only `dsh-artex-smoke*`. The real run of `scripts/artex-smoke.sh` is by hand and needs gVisor and about 20 GB; it was run once on the Lima VM, all 18 checks passed, and a wrong image (`alpine:3`) made it fail with "did not become ready" and clean up.
+
+**Still to do for a working kind** (none of it built): the registry entry (runner image setting, mounts `data` to `/data/artex` and `ws` to `/app/data`, its own limits, `connect` and port 8787), the browser sign-in bridge, the per-sandbox egress policy for declared targets, how the running cap and the busy signal treat a long scan, and the policy decisions. Until then no user can create this kind.
+
 ## Not verified (after the spike)
 
-Behind the real gateway proxy (headers kept, Server-Sent Events and any WebSocket), a real task end to end (needs a model endpoint: our llm-proxy through `ARTEX_LLM_BASE_URL` was not run), memory and CPU under a real scan, the in-container database variant, nuclei templates and whether the tools need the internet, `nmap` and other raw-socket tools (do not work), whether the project is the owner's own or a third party's, the policy questions in "The question that comes before the architecture", and the 8.8 GB image's own contents and supply chain.
+Behind the real gateway proxy (headers kept, Server-Sent Events and any WebSocket), a real task end to end (needs a model endpoint: our llm-proxy through `ARTEX_LLM_BASE_URL` was not run), memory and CPU under a real scan, nuclei templates and whether the tools need the internet, `nmap` and other raw-socket tools (do not work), whether the project is the owner's own or a third party's, the policy questions in "The question that comes before the architecture", and the 8.8 GB image's own contents and supply chain.
 
 ## Not verified (before the spike)
 
