@@ -5,6 +5,7 @@ import { Button } from '../controls.tsx';
 import { curate } from '../curate.ts';
 import { FEEDBACK_CLOSE } from './Feedback.tsx';
 import type { Policy } from './welcome-text.ts';
+import { Sandboxes } from './Sandboxes.tsx';
 import { Welcome } from './Welcome.tsx';
 import styles from './Shell.module.css';
 
@@ -144,6 +145,8 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
   const [panel, setPanel] = useState(false);
   const [busy, setBusy] = useState<'stop' | 'restart' | null>(null);
   const [frameKey, setFrameKey] = useState(0); // bumping it reloads the workspace frame
+  const [frameSrc, setFrameSrc] = useState(src); // where the frame starts; after switching sandbox it is the new one's start page
+  const switched = useCallback(() => { setFrameSrc('/'); setFrameKey((k) => k + 1); setPanel(false); setTimeout(reload, 1500); }, [reload]);
   const banner = bannerOf(limits);
   const post = async (url: string, which: 'stop' | 'restart') => {
     setBusy(which);
@@ -197,6 +200,7 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
     <div className={styles.shell}>
       <header className={styles.bar}>
         <BrandWordmark size={16} />
+        <Sandboxes onSwitched={switched} />
         {isAdmin && <a className={styles.adminLink} href="/gw/admin">Admin</a>}
         {limits && (
           <button type="button" className={clsx(styles.usage, banner && styles[`chip_${banner.severity}`])} aria-expanded={panel} aria-haspopup="dialog" onClick={() => { if (!panel) reload(); setPanel((v) => !v); }}>
@@ -217,7 +221,7 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
       <iframe
         key={frameKey}
         className={styles.frame}
-        src={src}
+        src={frameSrc}
         title="Workspace"
         allow="clipboard-read; clipboard-write; fullscreen"
         ref={frameRef}
