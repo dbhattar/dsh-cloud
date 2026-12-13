@@ -186,3 +186,21 @@ test('delete: only the owner, never the only sandbox of an account, and the orig
   refused(() => s.deleteSandbox(u1, a.id), 'last_sandbox');
   assert.equal(s.sandboxesOf(u2).length, 1);
 });
+
+test('deleting the original sandbox is permanent: the next start does not bring it back', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sbx-del-'));
+  try {
+    const file = join(dir, 'gw.db');
+    const a = new Store(file);
+    const u = { id: a.createUser('del@example.com', 'h') };
+    const extra = a.createSandbox(u.id, { name: 'Second' });
+    a.deleteSandbox(u.id, u.id); // the original (its id is the account's)
+    assert.deepEqual(a.sandboxesOf(u.id).map((s) => s.id), [extra.id]);
+    assert.equal(a.activeSandboxId(u.id), extra.id);
+    const b = new Store(file); // a gateway restart runs the backfill again
+    assert.deepEqual(b.sandboxesOf(u.id).map((s) => s.id), [extra.id], 'the backfill must only give a sandbox to an account that has none');
+    assert.equal(b.ownerOfSandbox(u.id), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

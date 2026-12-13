@@ -108,7 +108,7 @@ export class ChannelClient {
       await rpc('session/prompt', { requestId: randomUUID(), sessionId: sid, mode: 'queue', content: [{ type: 'text', text }] });
       await waitFor(() => state.ended !== null, 'the end of the turn');
       const ms = Date.now() - t0;
-      this.manager.audit.record('channel.message', { userId, ms, approvals: state.approvals.length }); // never the text or the reply
+      this.manager.audit.record('channel.message', { userId: this.manager.ownerOf?.(userId) ?? userId, ms, approvals: state.approvals.length }); // never the text or the reply
       return { sessionId: sid, reply: state.reply.join('\n'), ended: state.ended, approvals: state.approvals, ms, trace: state.trace };
     } finally {
       ws.close();

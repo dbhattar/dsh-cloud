@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { Networks, networkName } from './network.js';
-import { LABEL, LLM_LABEL, LLM_LABEL_VALUE, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName } from './spec.js';
+import { LABEL, LLM_LABEL, LLM_LABEL_VALUE, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName, volumeNames } from './spec.js';
 
 const USER_ID = /^[1-9][0-9]{0,15}$/;
 const LLM_TOKEN = /^[A-Za-z0-9_-]{1,200}$/;
@@ -46,7 +46,8 @@ async function readJson(req) {
  *   POST   /v1/sandboxes/:id/start    204; 409 { error: 'stale_network' } if its network was recreated
  *   POST   /v1/sandboxes/:id/stop     204
  *   GET    /v1/sandboxes/:id/activity { cpuNs, memBytes } cumulative CPU time and memory of the running container
- *   DELETE /v1/sandboxes/:id          remove the container, keep the volumes
+ *   DELETE /v1/sandboxes/:id          remove the container, keep the volumes; ?network=1 also its network; ?volumes=1[&volumeKey=<16 hex>]
+ *                                     also its two volumes (the data is gone for good: this is how a sandbox is deleted)
  *   GET    /v1/sandboxes/:id/logs     { logs } (?tail=N, max 500)
  */
 export function createRunner({ cfg, docker, log = console.log, networks = new Networks({ docker, cfg, log }) }) {
@@ -113,9 +114,18 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       return json(res, 201, {});
     }
     if (action === undefined && method === 'DELETE') {
+      const wipe = url.searchParams.get('volumes') === '1';
+      const key = url.searchParams.get('volumeKey') ?? '';
+      if (wipe && key && !/^[0-9a-f]{16}$/.test(key)) throw new HttpError(400, 'bad volumeKey'); // before anything is removed
       await docker.remove(name);
       // ?network=1 also removes the user's network (when their data is deleted); plain DELETE keeps it.
       if (url.searchParams.get('network') === '1') await networks.remove(id);
+      if (wipe) {
+        const v = volumeNames(id, key);
+        await docker.removeVolume(v.data);
+        await docker.removeVolume(v.ws);
+        log(`removed volumes of sandbox ${id}`);
+      }
       log(`removed sandbox ${id}`);
       return json(res, 204);
     }

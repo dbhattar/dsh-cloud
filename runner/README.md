@@ -13,7 +13,7 @@ API on the compose network, which sandboxes never join (`Authorization: Bearer R
 | `POST /v1/sandboxes/:id` `{ llmToken? }` | create, 409 if it exists |
 | `POST /v1/sandboxes/:id/start` | start, 409 `stale_network` if its network was recreated |
 | `POST /v1/sandboxes/:id/stop` | stop |
-| `DELETE /v1/sandboxes/:id` | remove the container, keep the volumes and the user network; `?network=1` also removes the network |
+| `DELETE /v1/sandboxes/:id` | remove the container, keep the volumes and the network; `?network=1` also removes the network; `?volumes=1` (with `&volumeKey=<16 hex>` for a sandbox that has a key) also removes its two volumes, which **deletes its files for good**: it is how the gateway deletes a sandbox. A malformed key is a 400 before anything is removed |
 | `GET /v1/sandboxes/:id/logs?tail=N` | `{ logs }`, N at most 500 |
 | `GET /v1/sandboxes/:id/activity` | `{ cpuNs, memBytes }`: cumulative CPU time and memory of the running container, one Docker stats sample; the gateway differences two samples to see whether the sandbox is busy; 404 if there is no such container |
 | `GET /v1/usage` | `[{ userId, key, bytes }]`: disk used by each account's two volumes, one row per id and volume key (`key` is empty for an account that predates keys); Docker computes sizes on demand, so it can take seconds |

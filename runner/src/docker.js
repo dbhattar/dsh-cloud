@@ -98,6 +98,10 @@ export class Docker {
   remove(name) {
     return this.#json('DELETE', `/containers/${encodeURIComponent(name)}?force=1`, undefined, [204, 404]);
   }
+  /** Remove a named volume; one that is already gone is fine. A volume still used by a container makes Docker refuse (409). */
+  removeVolume(name) {
+    return this.#json('DELETE', `/volumes/${encodeURIComponent(name)}`, undefined, [204, 404]);
+  }
   stop(name, seconds = 10) {
     return this.#json('POST', `/containers/${encodeURIComponent(name)}/stop?t=${seconds}`, undefined, [204, 304]);
   }

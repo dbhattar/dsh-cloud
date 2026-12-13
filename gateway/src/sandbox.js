@@ -13,13 +13,19 @@ const DISK_BLIND_AFTER = 3; // consecutive failed disk checks before new workspa
 const DISK_HOT_SECONDS = 30; // check this often while someone is within 20% of the limit
 
 /**
- * One container per user, created and driven through the sandbox-runner (the only holder of the Docker
+ * One container per sandbox (a user has one or more), created and driven through the sandbox-runner (the only holder of the Docker
  * socket). Volumes outlive the container's running state, so idle-stop / restart keeps $DSH_HOME and
  * the workspace.
+ *
+ * Everything in here is keyed by the SANDBOX id, and the parameters still named `userId` below are sandbox ids: a user's first sandbox
+ * has the user's own id, so the single-sandbox world is the special case where the two are equal. The user is `ownerOf(id)`. Limits
+ * that belong to the person (storage, the running cap, model tokens) are counted over `sandboxIdsOf(owner)`.
  */
 export class SandboxManager {
-  constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '' }) {
-    this.volumeKeyOf = volumeKeyOf; // userId -> the account's volume key, '' for one that predates keys (SEC-09)
+  constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '', ownerOf = (id) => id, sandboxIdsOf = (userId) => [userId] }) {
+    this.volumeKeyOf = volumeKeyOf; // sandbox id -> its volume key, '' for one that predates keys (SEC-09)
+    this.ownerOf = ownerOf; // sandbox id -> the user it belongs to (null if it no longer exists); a user's first sandbox has the user's id
+    this.sandboxIdsOf = sandboxIdsOf; // user id -> ids of all their sandboxes
     this.audit = audit;
     this.runner = runner;
     this.llm = llm;
@@ -46,7 +52,7 @@ export class SandboxManager {
     this.keptBusy = new Set(); // userIds currently being kept alive past the idle limit (so the audit line is written once)
     this.signalWarned = false;
     this.problems = new Map(); // userId -> { code, params } of the last failure or limit stop, for the designed state
-    this.diskCache = { at: 0, loaded: false, byUser: new Map() }; // per-user volume bytes from the runner, refreshed at most once a minute
+    this.diskCache = { at: 0, loaded: false, byUser: new Map(), bySandbox: new Map() }; // per-user and per-sandbox volume bytes from the runner, refreshed at most once a minute
     this.crashes = new Map(); // userId -> [ms] of recent unexpected exits, for the crash-loop guard
     this.lastCrash = new Map(); // userId -> { at, oom } of the latest one, for the banner
     this.lastStop = new Map(); // userId -> { by } when a stop the user did not ask for is waiting to be explained on return
@@ -54,6 +60,12 @@ export class SandboxManager {
 
   name(userId) {
     return `dsh-sbx-${userId}`;
+  }
+
+  /** Audit one event about a sandbox: the user it belongs to, and the sandbox id when it is not their first. */
+  #audit(event, id, extra = {}) {
+    const owner = this.ownerOf(id) ?? id;
+    this.audit.record(event, { userId: owner, ...(owner !== id ? { sandboxId: id } : {}), ...extra });
   }
 
   touch(userId) {
@@ -114,7 +126,7 @@ export class SandboxManager {
     const recent = [...(this.crashes.get(userId) ?? []).filter((t) => now - t <= this.cfg.crashWindowSeconds * 1000), now];
     this.crashes.set(userId, recent);
     this.lastCrash.set(userId, { at: now, oom });
-    this.audit.record('sandbox.crashed', { userId, exitCode: info?.exitCode ?? null, oom, recent: recent.length });
+    this.#audit('sandbox.crashed', userId, { exitCode: info?.exitCode ?? null, oom, recent: recent.length });
     this.log(`sandbox ${userId} exited unexpectedly (exit ${info?.exitCode ?? '?'}${oom ? ', out of memory' : ''})`);
     const wanted = (this.sockets.get(userId) ?? 0) > 0 || now - (this.lastSeen.get(userId) ?? 0) <= this.cfg.idleSeconds * 1000;
     if (recent.length > this.cfg.crashMaxRestarts) {
@@ -122,14 +134,14 @@ export class SandboxManager {
       this.held.set(userId, message);
       this.problems.set(userId, { code: 'crash_loop', params: { count: recent.length, windowSeconds: this.cfg.crashWindowSeconds, oom } });
       this.errors.set(userId, message);
-      this.audit.record('sandbox.crash_loop', { userId, count: recent.length });
+      this.#audit('sandbox.crash_loop', userId, { count: recent.length });
       return;
     }
     if (!wanted) {
       this.lastStop.set(userId, { by: 'crashed' }); // explained on the next visit; nobody is waiting for it now
       return;
     }
-    this.audit.record('sandbox.auto_restart', { userId });
+    this.#audit('sandbox.auto_restart', userId);
     this.ensure(userId).catch(() => {}); // failures show through the status
   }
 
@@ -185,7 +197,7 @@ export class SandboxManager {
     if (this.held.has(userId)) {
       // A limit stopped this sandbox. Background requests (an open browser tab) must not quietly restart it.
       if (!explicit) {
-        this.audit.record('sandbox.refused', { userId, reason: 'held' });
+        this.#audit('sandbox.refused', userId, { reason: 'held' });
         this.errors.set(userId, this.held.get(userId)); // the problem (code and numbers) was recorded when it was held
         return Promise.reject(new Error(this.held.get(userId)));
       }
@@ -203,20 +215,20 @@ export class SandboxManager {
           this.errors.delete(userId);
           this.lastStop.delete(userId);
           this.cache.set(userId, entry);
-          this.audit.record('sandbox.start', { userId, resumed: this.progress.get(userId)?.resumed ?? false, ms: Date.now() - startedAt });
+          this.#audit('sandbox.start', userId, { resumed: this.progress.get(userId)?.resumed ?? false, ms: Date.now() - startedAt });
           return entry;
         })
         .catch((e) => {
           if (e instanceof SandboxProblem && e.code === 'queue_left') {
             // The person stopped looking while waiting; there is nothing to show them as an error when they come back.
-            this.audit.record('sandbox.queue_left', { userId, waitedSeconds: e.params.waitedSeconds });
+            this.#audit('sandbox.queue_left', userId, { waitedSeconds: e.params.waitedSeconds });
             throw e;
           }
           this.errors.set(userId, e.message);
           this.problems.set(userId, e instanceof SandboxProblem ? { code: e.code, params: e.params } : { code: classifyFailure(e.message), params: {} });
           this.log(`sandbox ${userId} failed to start: ${e.message}`);
-          if (/at capacity/.test(e.message)) this.audit.record('sandbox.refused', { userId, reason: e.params?.queueFull ? 'queue_full' : e.params && 'waitedSeconds' in e.params ? 'queue_timeout' : 'capacity', waitedSeconds: e.params?.waitedSeconds });
-          else this.audit.record('sandbox.start_failed', { userId, error: e.message.slice(0, 300) });
+          if (/at capacity/.test(e.message)) this.#audit('sandbox.refused', userId, { reason: e.params?.queueFull ? 'queue_full' : e.params && 'waitedSeconds' in e.params ? 'queue_timeout' : 'capacity', waitedSeconds: e.params?.waitedSeconds });
+          else this.#audit('sandbox.start_failed', userId, { error: e.message.slice(0, 300) });
           throw e;
         })
         .finally(() => {
@@ -230,22 +242,23 @@ export class SandboxManager {
 
   /** Create the container with a freshly issued proxy token (which revokes the user's previous one). */
   async #create(userId) {
-    const token = this.llm ? await this.llm.issueToken(userId) : undefined;
-    if (token) this.audit.record('token.issue', { userId });
+    const token = this.llm ? await this.llm.issueToken(this.ownerOf(userId) ?? userId, userId) : undefined;
+    if (token) this.#audit('token.issue', userId);
     await this.runner.create(userId, token, this.volumeKeyOf(userId));
-    this.audit.record('sandbox.create', { userId });
+    this.#audit('sandbox.create', userId);
   }
 
   async #start(userId) {
     // Fail closed: with the disk check blind or the host's storage full, another workspace would start with nothing watching its disk.
     if (this.cfg.maxDiskMb && this.diskFailures >= DISK_BLIND_AFTER) throw new SandboxProblem('service_unavailable', {}, 'storage usage cannot be read, so no new workspace is started');
     if (this.diskFull) throw new SandboxProblem('service_unavailable', {}, 'storage on the server is full, so no new workspace is started');
+    await this.#makeRoomForOwner(userId);
     const name = this.name(userId);
     let info = await this.runner.info(userId);
     if (info && this.llm && !info.llmManaged) {
       // Created before metering existed: its environment may hold the real key. Recreate; volumes keep the data.
       this.log(`sandbox ${userId}: pre-proxy container, recreating`);
-      this.audit.record('sandbox.recreate', { userId, reason: 'pre_proxy' });
+      this.#audit('sandbox.recreate', userId, { reason: 'pre_proxy' });
       await this.runner.remove(userId);
       info = null;
     }
@@ -253,7 +266,7 @@ export class SandboxManager {
       // A container with this id that belongs to another account (the database was replaced or restored from an older one, so ids were
       // reused): it mounts that account's volumes. Never attach this user to it; remove the container (the volumes stay) and make theirs.
       this.log(`sandbox ${userId}: container belongs to another account's volumes, recreating`);
-      this.audit.record('sandbox.recreate', { userId, reason: 'volume_key' });
+      this.#audit('sandbox.recreate', userId, { reason: 'volume_key' });
       await this.runner.remove(userId);
       info = null;
     }
@@ -273,7 +286,7 @@ export class SandboxManager {
         // Recreate the container; the named volumes keep the data.
         if (!/stale_network/.test(e.message)) throw e;
         this.log(`sandbox ${userId}: stale network reference, recreating container`);
-        this.audit.record('sandbox.recreate', { userId, reason: 'stale_network' });
+        this.#audit('sandbox.recreate', userId, { reason: 'stale_network' });
         await this.runner.remove(userId);
         await this.#create(userId);
         await this.runner.start(userId);
@@ -303,6 +316,31 @@ export class SandboxManager {
       await sleep(500);
     }
     throw new Error(lastErr);
+  }
+
+  /**
+   * The operator's cap on how many of one person's sandboxes run at once (MAX_RUNNING_PER_USER). Starting one while the cap is reached
+   * stops that person's least recently used other sandboxes ("switched"), unless one of them is busy or still starting: then nothing is
+   * stopped under them and the start is refused with `running_limit`. Their files are kept either way.
+   */
+  async #makeRoomForOwner(id) {
+    const cap = this.cfg.maxRunningPerUser;
+    if (!cap) return;
+    const owner = this.ownerOf(id);
+    if (owner === null || owner === undefined) return;
+    const mine = new Set(this.sandboxIdsOf(owner));
+    if (mine.size <= 1) return; // nothing else of theirs to count (and no need to ask the runner)
+    const others = (await this.runner.list())
+      .filter((s) => s.running && s.userId !== id && mine.has(s.userId))
+      .sort((a, b) => (this.lastSeen.get(a.userId) ?? 0) - (this.lastSeen.get(b.userId) ?? 0));
+    let running = others.length;
+    for (const v of others) {
+      if (running < cap) break;
+      if (this.inflight.has(v.userId) || this.isBusy(v.userId)) continue;
+      await this.stop(v.userId, 'switched');
+      running--;
+    }
+    if (running >= cap) throw new SandboxProblem('running_limit', { limit: cap }, `you already have ${cap} ${cap === 1 ? 'workspace' : 'workspaces'} running`);
   }
 
   /**
@@ -345,7 +383,7 @@ export class SandboxManager {
         await this.#waitForRoom(entry, max);
         if (entry.cancelled) return;
         entry.admitted = true;
-        if (entry.blocked) this.audit.record('sandbox.dequeued', { userId, waitedSeconds: Math.round((Date.now() - entry.joinedAt) / 1000) });
+        if (entry.blocked) this.#audit('sandbox.dequeued', userId, { waitedSeconds: Math.round((Date.now() - entry.joinedAt) / 1000) });
         await start();
       } finally {
         this.#leave(entry);
@@ -367,14 +405,14 @@ export class SandboxManager {
       if (victim) {
         this.log(`at capacity (${others.length}/${max}): stopping idle sandbox ${victim.userId} to make room for ${entry.userId}`);
         await this.stop(victim.userId, 'evicted');
-        this.audit.record('sandbox.evicted', { userId: victim.userId, forUser: entry.userId });
+        this.#audit('sandbox.evicted', victim.userId, { forUser: this.ownerOf(entry.userId) });
         return;
       }
       if (!(this.cfg.waitQueueSeconds > 0)) throw new SandboxProblem('capacity', {}, 'the service is at capacity right now; try again in a few minutes');
       if (!entry.blocked) {
         entry.blocked = true;
         this.lineOpen = true;
-        this.audit.record('sandbox.queued', { userId: entry.userId, position: this.admitting.indexOf(entry) + 1, total: this.admitting.length });
+        this.#audit('sandbox.queued', entry.userId, { position: this.admitting.indexOf(entry) + 1, total: this.admitting.length });
       }
       await new Promise((resolve) => {
         const t = setTimeout(resolve, this.cfg.waitPollMs ?? 2000);
@@ -462,19 +500,22 @@ export class SandboxManager {
       }
       if (this.diskFailures >= DISK_BLIND_AFTER) this.audit.record('disk.check_recovered', { failures: this.diskFailures });
       this.diskFailures = 0;
-      const usage = this.#attribute(rows);
+      const bySandbox = this.#attribute(rows);
+      const usage = this.#byOwner(bySandbox); // the limit is per person: all their sandboxes together
       const totalBytes = rows.reduce((n, r) => n + r.bytes, 0); // every volume on the host, whoever owns it
       const full = this.cfg.maxTotalDiskMb > 0 && totalBytes >= this.cfg.maxTotalDiskMb * 1024 * 1024;
       if (full && !this.diskFull) this.audit.record('disk.full', { totalMb: Math.round(totalBytes / 1024 / 1024), capMb: this.cfg.maxTotalDiskMb });
       this.diskFull = full;
       if (!maxDiskMb) return;
       const limit = maxDiskMb * 1024 * 1024;
-      const running = new Set(list.filter((s) => s.running).map((s) => s.userId));
+      const running = new Set(list.filter((s) => s.running).map((s) => this.ownerOf(s.userId)));
       this.diskHot = usage.some(({ userId, bytes }) => running.has(userId) && bytes > limit * 0.8);
-      for (const { userId, bytes } of usage) {
-        if (bytes <= limit || !running.has(userId)) continue;
+      for (const { userId: owner, bytes } of usage) {
+        if (bytes <= limit || !running.has(owner)) continue;
         const mb = Math.round(bytes / 1024 / 1024);
-        await this.#stopForLimit(userId, 'disk', { usedMb: mb, limitMb: maxDiskMb, checkSeconds: diskCheckSeconds }, `Your workspace uses ${mb} MB of storage, over the ${maxDiskMb} MB limit, so it was stopped. Start it again and delete files to get under the limit; it is checked every ${Math.max(1, Math.round(diskCheckSeconds / 60))} min.`);
+        for (const s of list.filter((x) => x.running && this.ownerOf(x.userId) === owner)) {
+          await this.#stopForLimit(s.userId, 'disk', { usedMb: mb, limitMb: maxDiskMb, checkSeconds: diskCheckSeconds }, `Your workspace uses ${mb} MB of storage, over the ${maxDiskMb} MB limit, so it was stopped. Start it again and delete files to get under the limit; it is checked every ${Math.max(1, Math.round(diskCheckSeconds / 60))} min.`);
+        }
       }
     }
   }
@@ -507,7 +548,7 @@ export class SandboxManager {
   async stop(userId, by = 'user') {
     this.cache.delete(userId);
     await this.runner.stop(userId);
-    this.audit.record('sandbox.stop', { userId, by });
+    this.#audit('sandbox.stop', userId, { by });
     if (noticeFor(by, this.cfg)) this.lastStop.set(userId, { by }); else this.lastStop.delete(userId);
     this.log(`sandbox ${userId} stopped`);
     this.wakeWaiter?.(); // a place may be free: let the first in line look now instead of at its next check
@@ -526,23 +567,25 @@ export class SandboxManager {
     this.errors.set(userId, message);
   }
 
-  /** An administrator stops the workspace. It stays stopped (a designed state with a Start button) until the user starts it. */
+  /** An administrator stops the user's workspaces. They stay stopped (a designed state with a Start button) until the user starts one. */
   async stopByAdmin(userId) {
-    const info = await this.runner.info(userId);
-    if (info?.running) await this.stop(userId, 'admin');
-    const message = 'An administrator stopped your workspace.';
-    this.held.set(userId, message);
-    this.problems.set(userId, { code: 'stopped_admin', params: {} });
-    this.errors.set(userId, message);
+    for (const id of this.sandboxIdsOf(userId)) {
+      const info = await this.runner.info(id);
+      if (info?.running) await this.stop(id, 'admin');
+      const message = 'An administrator stopped your workspace.';
+      this.held.set(id, message);
+      this.problems.set(id, { code: 'stopped_admin', params: {} });
+      this.errors.set(id, message);
+    }
   }
 
   /**
-   * Suspend: stop the workspace, keep it stopped, and cut off model access (the proxy token is revoked, so even a process still
-   * running somewhere cannot spend tokens). The account side (no sign-in, no sessions) is the store's suspendUser.
+   * Suspend: stop every workspace of the user, keep them stopped, and cut off model access (every proxy token of the user is revoked,
+   * so even a process still running somewhere cannot spend tokens). The account side (no sign-in, no sessions) is the store's suspendUser.
    */
   async suspend(userId) {
     await this.stopByAdmin(userId);
-    this.crashes.delete(userId);
+    for (const id of this.sandboxIdsOf(userId)) this.crashes.delete(id);
     if (this.llm) {
       try {
         await this.llm.revoke(userId);
@@ -554,15 +597,35 @@ export class SandboxManager {
   }
 
   /**
-   * Lift a suspension. The old container carries the revoked token, so it is removed (volumes stay); the next start creates one
+   * Lift a suspension. The old containers carry revoked tokens, so they are removed (volumes stay); the next start of each creates one
    * with a fresh token.
    */
   async unsuspend(userId) {
-    this.held.delete(userId);
-    this.problems.delete(userId);
-    this.errors.delete(userId);
-    this.cache.delete(userId);
-    if (await this.runner.info(userId)) await this.runner.remove(userId);
+    for (const id of this.sandboxIdsOf(userId)) {
+      this.held.delete(id);
+      this.problems.delete(id);
+      this.errors.delete(id);
+      this.cache.delete(id);
+      if (await this.runner.info(id)) await this.runner.remove(id);
+    }
+  }
+
+  /**
+   * Delete one sandbox for good: stop and remove its container, its network and both volumes (the files are gone), revoke its model
+   * token and forget everything held in memory about it. The caller deletes the database row afterwards, so a failure here leaves the
+   * sandbox listed and the deletion can simply be repeated. `ownerOf(id)` must still answer when this is called.
+   */
+  async destroy(id) {
+    const owner = this.ownerOf(id) ?? id;
+    this.cache.delete(id);
+    if (this.llm) await this.llm.revokeSandbox(owner, id);
+    await this.runner.remove(id, { network: true, volumes: true, volumeKey: this.volumeKeyOf(id) });
+    this.#audit('sandbox.destroy', id);
+    for (const m of [this.cache, this.inflight, this.errors, this.progress, this.lastSeen, this.sockets, this.held, this.cpuSample, this.lastBusy, this.problems, this.crashes, this.lastCrash, this.lastStop]) m.delete(id);
+    this.keptBusy.delete(id);
+    this.diskCache.bySandbox?.delete(id);
+    this.wakeWaiter?.();
+    this.log(`sandbox ${id} deleted`);
   }
 
   /** Why a workspace is being held stopped (a designed-state code), or null. */
@@ -570,12 +633,18 @@ export class SandboxManager {
     return this.held.has(userId) ? (this.problems.get(userId)?.code ?? 'held') : null;
   }
 
-  /** Volume bytes by user id, from the same one-minute cache as the usage panel. */
+  /** Volume bytes by user id (all their sandboxes together), from the same one-minute cache as the usage panel. */
   async storageByUser() {
-    await this.#storageBytes(0);
+    await this.#storageBytes();
     // Never loaded: say so, instead of an empty map that would read as "everyone uses nothing".
     if (!this.diskCache.loaded) throw new Error('storage usage unavailable');
     return this.diskCache.byUser;
+  }
+
+  /** Volume bytes by sandbox id, from the same cache; empty until it has loaded. */
+  async storageBySandbox() {
+    await this.#storageBytes();
+    return this.diskCache.bySandbox;
   }
 
   /** The user returned to the app: a stop they asked for no longer applies. Limit stops are not released this way. */
@@ -594,7 +663,7 @@ export class SandboxManager {
   async restart(userId) {
     const info = await this.runner.info(userId);
     if (info?.running) await this.stop(userId, 'user_restart');
-    this.audit.record('sandbox.restart', { userId });
+    this.#audit('sandbox.restart', userId);
     this.held.delete(userId);
     this.crashes.delete(userId);
     this.touch(userId);
@@ -604,16 +673,29 @@ export class SandboxManager {
   }
 
   /**
-   * Bytes per account, counting only the volumes that belong to it (its id AND its volume key): volumes left by another account that
-   * had the same id are not charged to this one, and a stale volume cannot get a new account stopped for its predecessor's data.
+   * Bytes per account (all its sandboxes together), counting only the volumes that belong to it (the sandbox's id AND its volume key):
+   * volumes left by another account that had the same id are not charged to this one, and a stale volume cannot get a new account
+   * stopped for its predecessor's data.
    */
   async diskUsage() {
-    return this.#attribute(await this.runner.diskUsage());
+    return this.#byOwner(this.#attribute(await this.runner.diskUsage()));
   }
 
+  /** Per sandbox: [{ userId: <sandbox id>, bytes }]. */
   #attribute(rows) {
     const by = new Map();
     for (const r of rows) if ((r.key ?? '') === this.volumeKeyOf(r.userId)) by.set(r.userId, (by.get(r.userId) ?? 0) + r.bytes);
+    return [...by].map(([userId, bytes]) => ({ userId, bytes }));
+  }
+
+  /** Per sandbox rows to per user rows. A sandbox that no longer has an owner (deleted) is not charged to anybody. */
+  #byOwner(rows) {
+    const by = new Map();
+    for (const { userId: id, bytes } of rows) {
+      const owner = this.ownerOf(id);
+      if (owner === null || owner === undefined) continue;
+      by.set(owner, (by.get(owner) ?? 0) + bytes);
+    }
     return [...by].map(([userId, bytes]) => ({ userId, bytes }));
   }
 
@@ -621,20 +703,21 @@ export class SandboxManager {
   async #storageBytes(userId) {
     if (Date.now() - this.diskCache.at > 60_000) {
       try {
-        this.diskCache = { at: Date.now(), loaded: true, byUser: new Map((await this.diskUsage()).map((u) => [u.userId, u.bytes])) };
+        const rows = this.#attribute(await this.runner.diskUsage());
+        this.diskCache = { at: Date.now(), loaded: true, byUser: new Map(this.#byOwner(rows).map((u) => [u.userId, u.bytes])), bySandbox: new Map(rows.map((r) => [r.userId, r.bytes])) };
       } catch (e) {
         this.log(`storage usage: ${e.message}`);
         this.diskCache = { ...this.diskCache, at: Date.now() - 30_000 }; // try again in 30 s, keep what we had
       }
     }
-    return this.diskCache.byUser.get(userId) ?? null;
+    return userId === undefined ? null : (this.diskCache.byUser.get(userId) ?? null);
   }
 
   /**
-   * Everything the usage panel shows for one user: model tokens, storage, time left in this run, the workspace state, any
+   * Everything the usage panel shows for one user (`userId` owns tokens and storage; `sandboxId`, by default the same, is the sandbox whose state and run time are shown): model tokens, storage, time left in this run, the workspace state, any
    * model-access problem, and early warnings. Parts that cannot be known are null rather than guessed.
    */
-  async limits(userId) {
+  async limits(userId, sandboxId = userId) {
     const cfg = this.cfg;
     let tokens = null;
     if (this.llm) {
@@ -646,20 +729,20 @@ export class SandboxManager {
     }
     const usedBytes = await this.#storageBytes(userId);
     const storage = usedBytes === null ? null : { usedBytes, limitBytes: cfg.maxDiskMb ? cfg.maxDiskMb * 1024 * 1024 : null };
-    const startedAt = this.cache.get(userId)?.startedAt;
+    const startedAt = this.cache.get(sandboxId)?.startedAt;
     const started = startedAt ? Date.parse(startedAt) : NaN;
     const run = cfg.maxRunSeconds && Number.isFinite(started)
       ? { maxSeconds: cfg.maxRunSeconds, secondsLeft: Math.max(0, Math.round(cfg.maxRunSeconds - (Date.now() - started) / 1000)), startedAt }
       : null;
     return {
-      workspace: { state: this.state(userId) },
+      workspace: { state: this.state(sandboxId) },
       // The limits as plain settings (not the user's own numbers), so the welcome screen can say what applies. 0 means no limit.
       policy: { idleSeconds: cfg.idleSeconds, maxBusySeconds: cfg.maxBusySeconds, maxRunSeconds: cfg.maxRunSeconds, maxDiskMb: cfg.maxDiskMb },
       tokens,
       storage,
       run,
       problem: usageProblem(tokens),
-      warnings: [...this.#crashWarning(userId), ...usageWarnings({ tokens, storage, run }, cfg)],
+      warnings: [...this.#crashWarning(sandboxId), ...usageWarnings({ tokens, storage, run }, cfg)],
     };
   }
 
@@ -694,7 +777,7 @@ export class SandboxManager {
       this.signalWarned = true;
     }
     for (const userId of userIds) {
-      const m = model.get(userId);
+      const m = model.get(this.ownerOf(userId) ?? userId); // known gap: the proxy reports per user, so a user's other detached sandboxes look busy while one of theirs is
       if (m && (m.inflight > 0 || now - Date.parse(m.lastAt) <= this.cfg.busySignalSeconds * 1000)) {
         this.lastBusy.set(userId, { at: now, signal: 'model' });
       }
@@ -736,7 +819,7 @@ export class SandboxManager {
         if (sinceUser <= this.cfg.maxBusySeconds * 1000) {
           if (!this.keptBusy.has(userId)) {
             this.keptBusy.add(userId);
-            this.audit.record('sandbox.kept_busy', { userId, signal: this.lastBusy.get(userId).signal, idleSeconds: Math.round(sinceUser / 1000) });
+            this.#audit('sandbox.kept_busy', userId, { signal: this.lastBusy.get(userId).signal, idleSeconds: Math.round(sinceUser / 1000) });
           }
           continue;
         }
@@ -756,7 +839,7 @@ export class SandboxManager {
   /** Tell whoever listens (the gateway's mail) that a kept-busy agent finished. Never lets a listener's failure reach the reaper. */
   #agentFinished(userId) {
     try {
-      this.onAgentFinished?.(userId);
+      this.onAgentFinished?.(this.ownerOf(userId) ?? userId); // the mail is about the person, not the sandbox
     } catch (e) {
       this.log(`agent-finished listener: ${e.message}`);
     }
