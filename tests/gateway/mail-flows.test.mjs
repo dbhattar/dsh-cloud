@@ -13,7 +13,7 @@ import { SandboxManager } from '../../gateway/src/sandbox.js';
 import { createGateway } from '../../gateway/src/server.js';
 
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' };
-const mg = { MAIL_PROVIDER: 'mailgun', MAILGUN_API_KEY: 'key-abc', MAILGUN_DOMAIN: 'mg.example.com', MAIL_FROM: 'dsh-cloud <noreply@mg.example.com>' };
+const mg = { MAIL_PROVIDER: 'mailgun', MAILGUN_API_KEY: 'key-abc', MAILGUN_DOMAIN: 'mg.example.com', MAIL_FROM: 'Framewrite Workspace <noreply@mg.example.com>' };
 const OLD = 'old-password-123';
 const NEW = 'brand-new-password-456';
 
@@ -109,7 +109,7 @@ test('the whole reset: link, new password, old password and old sessions stop wo
   assert.match(await again.text(), /"status":"used"/);
   assert.equal((await login(g, 'ann@example.com', NEW)).status, 303, 'the second attempt changed nothing');
   await g.flush();
-  assert.equal(g.sent.at(-1).subject, 'Your dsh-cloud password was changed');
+  assert.equal(g.sent.at(-1).subject, 'Your Framewrite Workspace password was changed');
   assert.match(await (await fetch(`${g.url}/gw/login?reset=1`)).text(), /Your password was changed/);
   g.close();
 });

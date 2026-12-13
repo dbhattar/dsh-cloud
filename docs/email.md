@@ -20,7 +20,7 @@ From Mailgun's documentation as I know it (**not re-read for this change; check 
 
 ```
 MAIL_PROVIDER=mailgun
-MAIL_FROM="dsh-cloud <noreply@mg.example.com>"
+MAIL_FROM="Framewrite Workspace <noreply@mg.example.com>"
 MAILGUN_DOMAIN=mg.example.com
 MAILGUN_API_KEY=...            # never in the chat, a commit or a document
 MAILGUN_REGION=us              # eu if the domain was created in Mailgun's EU region

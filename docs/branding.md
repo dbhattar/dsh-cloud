@@ -4,17 +4,17 @@ Written 2026-11-27. What was checked is marked; what was not is said.
 
 ## Why
 
-The harness is MIT licensed ([the harness's LICENSE](../../deepseek-harness/LICENSE)), so changing its icons is allowed. Its [BRAND_GUIDELINES.md](../../deepseek-harness/BRAND_GUIDELINES.md) is separate: "DeepSeek Harness" is a registered trademark of DeepSeek, a derived project should not use the full name as its own name (this one is `dsh-cloud`), and official brand materials should not be used in a way that suggests endorsement. This service is not the official build, so it shows its own mark. This is a reading of the files, not legal advice; nothing outside the checkout (DeepSeek's site terms) was read.
+The harness is MIT licensed ([the harness's LICENSE](../../deepseek-harness/LICENSE)), so changing its icons is allowed. Its [BRAND_GUIDELINES.md](../../deepseek-harness/BRAND_GUIDELINES.md) is separate: "DeepSeek Harness" is a registered trademark of DeepSeek, a derived project should not use the full name as its own name (this one is shown to users as "Framewrite Workspace"; `dsh-cloud` is only the repository's and the internal identifiers' name), and official brand materials should not be used in a way that suggests endorsement. This service is not the official build, so it shows its own mark. This is a reading of the files, not legal advice; nothing outside the checkout (DeepSeek's site terms) was read.
 
-The mark is the icon of the owner's Framewrite (vid2doc) project, `../vid2doc/marketing/public/images/framewrite_icon.png` (800 x 800). **Not used: the Framewrite logo file**, because it contains the name "FRAMEWRITE" and the tagline "Turn any video into a written record", which describe another product. The name `dsh-cloud` is live text next to the icon. Whether the artwork contains third-party elements was not checked.
+The mark is the icon of the owner's Framewrite (vid2doc) project, `../vid2doc/marketing/public/images/framewrite_icon.png` (800 x 800). **Not used: the Framewrite logo file**, because it contains the name "FRAMEWRITE" and the tagline "Turn any video into a written record", which describe another product. The name "Framewrite Workspace" is live text next to the icon (renamed from `dsh-cloud`, 2026-12-12; the Framewrite logo file stays unused because it carries the tagline of the video product). Whether the artwork contains third-party elements was not checked.
 
 ## What changed (verified in a real browser, 2026-11-27)
 
 | Surface | Now |
 | --- | --- |
-| Sign-in, sign-up and every standalone gateway page | icon and the text `dsh-cloud` (`gateway/web/src/BrandWordmark.tsx`) |
+| Sign-in, sign-up and every standalone gateway page | icon and the text `Framewrite Workspace` (`gateway/web/src/BrandWordmark.tsx`) |
 | Signed-in top bar and admin | same component |
-| Browser tab (title and icon) | title `dsh-cloud`, icon `favicon-32.png`, `apple-touch-icon.png`; set in `gateway/web/index.html` and `gateway/src/pages.js`. **The workspace is an iframe inside the gateway's page, so the tab shows the gateway's title and icon, not the harness's own favicon files**; those are never shown and are not replaced. |
+| Browser tab (title and icon) | title `Framewrite Workspace`, icon `favicon-32.png`, `apple-touch-icon.png`; set in `gateway/web/index.html` and `gateway/src/pages.js`. **The workspace is an iframe inside the gateway's page, so the tab shows the gateway's title and icon, not the harness's own favicon files**; those are never shown and are not replaced. |
 | Workspace sidebar header and the home-page hero (the whale) | the plugin `sandbox/brand` (below) |
 | Home-page pixel-whale animation and the official sidebar artwork | switched off: the patch row `ui-brand-official` is `disabled: true` in `sandbox/entrypoint.sh` (confirmed with `dsh --profile web --patch ... --dump-config`) |
 

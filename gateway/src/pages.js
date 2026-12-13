@@ -31,7 +31,7 @@ function render(title, data) {
 
 /** Authenticated top-level page: account bar + the harness UI in a same-origin iframe. */
 export function appShellPage({ email, src, workspaceName = 'Workspace' }) {
-  return render('dsh-cloud', { page: 'shell', email, src, workspaceName });
+  return render('Framewrite Workspace', { page: 'shell', email, src, workspaceName });
 }
 
 /**

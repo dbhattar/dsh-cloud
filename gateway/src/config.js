@@ -110,7 +110,7 @@ function loadMailConfig(env, int) {
     if (!mail.mailgunKey) throw new Error('MAILGUN_API_KEY is required when MAIL_PROVIDER=mailgun');
     if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(mail.mailgunDomain)) throw new Error('MAILGUN_DOMAIN is required when MAIL_PROVIDER=mailgun (for example mg.example.com)');
   }
-  if (provider !== 'log' && !/^[^\r\n<>]*<?[^\s@<>]+@[^\s@<>]+>?$/.test(mail.from)) throw new Error('MAIL_FROM is required when mail is on (for example: dsh-cloud <noreply@mg.example.com>)');
+  if (provider !== 'log' && !/^[^\r\n<>]*<?[^\s@<>]+@[^\s@<>]+>?$/.test(mail.from)) throw new Error('MAIL_FROM is required when mail is on (for example: Framewrite Workspace <noreply@mg.example.com>)');
   if (provider === 'outbox' && !mail.outboxDir) throw new Error('MAIL_OUTBOX_DIR is required when MAIL_PROVIDER=outbox');
   // Not enumerable: a configuration object that is printed or spread by mistake must not carry the key along.
   Object.defineProperty(mail, 'mailgunKey', { enumerable: false });

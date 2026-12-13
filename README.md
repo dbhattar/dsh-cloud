@@ -1,4 +1,6 @@
-# dsh-cloud
+# dsh-cloud (Framewrite Workspace)
+
+Users see this service as **Framewrite Workspace** (sign-in pages, browser tab, emails). `dsh-cloud` is the repository name and the prefix of internal identifiers (container, volume and network names, Docker labels); those are not renamed because that would orphan a running stack's data.
 
 Multi-user hosting for [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (`dsh`).
 Each user gets a disposable sandbox running `dsh --profile web`. A gateway handles login and routing,

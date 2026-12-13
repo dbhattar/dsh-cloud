@@ -27,7 +27,7 @@ async function start(mail) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const outbox = mkdtempSync(join(tmpdir(), 'outbox-'));
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ...(mail ? { MAIL_PROVIDER: 'outbox', MAIL_OUTBOX_DIR: outbox, MAIL_FROM: 'dsh-cloud <noreply@mg.example.com>' } : {}) });
+  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ...(mail ? { MAIL_PROVIDER: 'outbox', MAIL_OUTBOX_DIR: outbox, MAIL_FROM: 'Framewrite Workspace <noreply@mg.example.com>' } : {}) });
   const store = new Store(':memory:');
   const server = createGateway({ cfg, store, manager, log: () => {} });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
@@ -49,7 +49,7 @@ test('forgot password: ask, read the message, choose a new password, sign in wit
     assert.match(await page.locator('body').innerText(), /If an account exists for that address/);
     await page.waitForTimeout(300); // delivery is in the background
     const [message] = g.messages();
-    assert.match(message, /^To: ann@example\.com\nSubject: Reset your dsh-cloud password/);
+    assert.match(message, /^To: ann@example\.com\nSubject: Reset your Framewrite Workspace password/);
     const link = /(http:\/\/\S+\/gw\/reset\?token=[\w-]+)/.exec(message)[1];
     await page.goto(link);
     const form = page.getByRole('form', { name: 'Choose a new password' });
@@ -122,7 +122,7 @@ test('admin invites: with mail on the form has an email box, and an emailed invi
     await page.getByRole('button', { name: 'Create invite links' }).click();
     await page.getByText(/on its way to new\.person@example\.com/).waitFor();
     await page.waitForTimeout(300);
-    assert.match(g.messages()[0], /^To: new\.person@example\.com\nSubject: You are invited to dsh-cloud/);
+    assert.match(g.messages()[0], /^To: new\.person@example\.com\nSubject: You are invited to Framewrite Workspace/);
     await context.close();
   } finally { g.close(); }
 });
@@ -154,7 +154,7 @@ test('waitlist: a visitor joins from the sign-in page and confirms; an admin inv
     await ap.getByRole('button', { name: 'Invite', exact: true }).click();
     await ap.getByText(/invitation to hopeful@example.com is on its way/).waitFor();
     await ap.waitForTimeout(300);
-    assert.match(g.messages().at(-1), /^To: hopeful@example\.com\nSubject: You are invited to dsh-cloud/);
+    assert.match(g.messages().at(-1), /^To: hopeful@example\.com\nSubject: You are invited to Framewrite Workspace/);
     assert.match(await ap.locator('tbody tr').first().innerText(), /invited/);
     await context.close();
   } finally { g.close(); }
