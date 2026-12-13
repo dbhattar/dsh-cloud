@@ -44,7 +44,7 @@ test('the pages carry the service name and icon links, and no DeepSeek name', ()
     assert.match(html, /<link rel="apple-touch-icon"[^>]*apple-touch-icon\.png/);
     assert.doesNotMatch(html, /deepseek/i);
   }
-  assert.match(appShellPage({ email: 'a@b.com', src: '/x' }), /<title>dsh-cloud<\/title>/);
+  assert.match(appShellPage({ email: 'a@b.com', src: '/x' }), /<title>Framewrite Workspace<\/title>/);
 });
 
 test('no DeepSeek mark remains in the page code: no wordmark artwork, no whale, no brand name (colour token names in CSS are not branding)', () => {

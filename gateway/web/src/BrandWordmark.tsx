@@ -9,7 +9,7 @@ export function BrandWordmark({ size = 24, className }: BrandWordmarkProps) {
   return (
     <span className={className} style={{ display: 'inline-flex', alignItems: 'center', gap: Math.round(size / 3), lineHeight: 1 }}>
       <img src="/gw/assets/brand-icon.png" width={size} height={size} alt="" style={{ borderRadius: Math.round(size / 5) }} />
-      <span style={{ fontWeight: 600, fontSize: Math.round(size * 0.8), letterSpacing: '-0.01em' }}>dsh-cloud</span>
+      <span style={{ fontWeight: 600, fontSize: Math.round(size * 0.8), letterSpacing: '-0.01em' }}>Framewrite Workspace</span>
     </span>
   );
 }

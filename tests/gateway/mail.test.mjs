@@ -10,7 +10,7 @@ import { createMailer } from '../../gateway/src/mail.js';
 
 const KEY = 'key-0123456789abcdef-SECRET';
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' };
-const mg = { MAIL_PROVIDER: 'mailgun', MAILGUN_API_KEY: KEY, MAILGUN_DOMAIN: 'mg.example.com', MAIL_FROM: 'dsh-cloud <noreply@mg.example.com>' };
+const mg = { MAIL_PROVIDER: 'mailgun', MAILGUN_API_KEY: KEY, MAILGUN_DOMAIN: 'mg.example.com', MAIL_FROM: 'Framewrite Workspace <noreply@mg.example.com>' };
 const MSG = { kind: 'reset', to: 'Person@Example.com', userId: 7, subject: 'Reset your password SUBJECTMARK', text: 'Open https://localhost/gw/reset?token=TOKENMARK' };
 
 const servers = [];
@@ -71,7 +71,7 @@ test('mailgun: the request has the documented shape, basic auth with the key, tr
   assert.equal(r.url, '/v3/mg.example.com/messages');
   assert.equal(r.headers.authorization, `Basic ${Buffer.from(`api:${KEY}`).toString('base64')}`);
   assert.match(r.headers['content-type'], /application\/x-www-form-urlencoded/);
-  assert.deepEqual(r.form, { from: 'dsh-cloud <noreply@mg.example.com>', to: 'Person@Example.com', subject: MSG.subject, text: MSG.text, 'o:tracking': 'no', 'o:tracking-clicks': 'no', 'o:tracking-opens': 'no' });
+  assert.deepEqual(r.form, { from: 'Framewrite Workspace <noreply@mg.example.com>', to: 'Person@Example.com', subject: MSG.subject, text: MSG.text, 'o:tracking': 'no', 'o:tracking-clicks': 'no', 'o:tracking-opens': 'no' });
   assert.deepEqual(events().map((e) => [e.event, e.detail.kind, e.detail.attempts]), [['mail.sent', 'reset', 1]]);
   await srv.close();
 });
