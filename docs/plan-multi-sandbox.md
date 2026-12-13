@@ -1,6 +1,6 @@
 # Several sandboxes per user
 
-Written 2026-12-12. Status: **parts 1 and 2 of 4 built (the data and proxy tokens; the gateway and its API); nothing a user can see has changed yet, because the web UI is part 3.** Parts 3 and 4 are planned here and not built.
+Written 2026-12-12. Status: **parts 1 to 3 of 4 built (the data and proxy tokens; the gateway and its API; the web UI).** Part 4 (kinds of sandbox) is planned here and not built.
 
 A user can have more than one sandbox (one per client, for example: [plan-phase-6.md](plan-phase-6.md), "Engagements"), create and delete them from the web UI, and later choose a *kind* of sandbox. This page records what was decided, why, and what each part changes.
 
@@ -59,6 +59,18 @@ What changed, and the rule behind each:
 - **A bug in part 1, found here:** the start-up backfill that gives every account its original sandbox row ran for every account at every start, so deleting an account's *original* sandbox (allowed once it has another) would have brought it back at the next gateway restart. It now only fills in accounts that have no sandbox at all. Test: `tests/gateway/sandboxes-store.test.mjs`, fails against the old statement.
 
 Decided here: switching is not blocked by a running sandbox, it moves the cap (above); a sandbox cannot be started "in the background" while another is active, because every browser request goes to the active one.
+
+## The web UI (part 3)
+
+`gateway/web/src/pages/Sandboxes.tsx`, in the shell's account bar next to the wordmark: a button with the name of the sandbox in use (a dot shows its state) that opens a panel.
+
+- **List:** every sandbox with its state and storage, "In use" on the active one; clicking one makes it active and reloads the workspace frame at `/` (not at the old sandbox's page address, which means nothing in another sandbox). Choosing a sandbox the user had stopped releases that stop (server side), so they do not land on "You stopped your workspace".
+- **New sandbox:** asks for a name (up to 60 characters; the server's refusals, such as a name already in use, are shown as written), creates it empty and opens it. The button is disabled, with a sentence saying why, at `MAX_SANDBOXES_PER_USER`.
+- **Rename** inline. **Delete** needs the sandbox's exact name typed (case matters) before the red button is enabled, and says the files are removed for good. Not offered for the only sandbox. Deleting the one in use moves the frame to the one the gateway falls back to.
+- When `MAX_RUNNING_PER_USER` is 1 and there is more than one sandbox the panel says that switching stops the one you leave.
+- The usage panel and the banner keep showing the active sandbox (they call `/gw/api/limits`, which follows it); the token numbers are the account's.
+
+Checked in a real browser (Chrome for Testing 1234 via Playwright, an in-process gateway, stand-in web servers for the sandboxes): [../tests/ui/sandboxes.test.mjs](../tests/ui/sandboxes.test.mjs), and by looking at screenshots of the list and the delete step (`SHOT_DIR=<dir>` saves them). The test fails when the typed-name check is removed. **Not checked:** a real harness inside the frame after a switch (the stand-ins are plain pages), a narrow or touch screen (the panel is `min(400px, 100vw - 24px)` wide and was not looked at below 1100 px), keyboard-only use beyond Escape and tab order of the form, screen readers (the trigger has an accessible name and the panel is a labelled dialog; nothing more was tried), and the live stack.
 
 ## Known gaps and open questions
 

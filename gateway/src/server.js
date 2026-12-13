@@ -483,6 +483,7 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
         if (id !== null && sbRoute[2] && req.method === 'POST') {
           store.setActiveSandbox(user.id, id);
           manager.touch(id);
+          manager.releaseUserHold?.(id); // choosing it is coming back to it: a stop the user asked for earlier no longer applies
           audit.record('sandbox.activated', { userId: user.id, sandboxId: id });
           return json(res, 200, await sandboxView(user));
         }

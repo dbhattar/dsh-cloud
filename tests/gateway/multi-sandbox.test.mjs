@@ -301,8 +301,10 @@ test('rename and activate work on the account\'s own sandboxes only; another acc
     assert.equal((await g.call('PATCH', `/gw/api/sandboxes/${X2}`, { name: 'Renamed' }, { as: 2 })).status, 404);
     assert.equal((await g.call('POST', `/gw/api/sandboxes/${X2}/activate`, undefined, { as: 2 })).status, 404);
     assert.equal(g.store.activeSandboxId(1), 1, 'the refused switch changed nothing');
+    g.m.held.set(X2, 'You stopped your workspace.'); g.m.problems.set(X2, { code: 'stopped_user', params: {} });
     const act = await g.call('POST', `/gw/api/sandboxes/${X2}/activate`);
     assert.equal(act.json.active, X2);
+    assert.equal(g.m.heldCode(X2), null, 'a stop the user asked for is released by choosing the sandbox');
     assert.equal(g.store.activeSandboxId(1), X2);
     assert.equal(g.store.activeSandboxId(2), 2, 'the other account keeps its own');
   } finally { g.close(); }
