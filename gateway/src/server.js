@@ -11,6 +11,7 @@ import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
 import { SandboxError } from './db.js';
+import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
 const COOKIE = 'gw_session';
 /** What a sign-up says for each state of an invite code. */
@@ -23,7 +24,7 @@ const INVITE_MESSAGES = {
 };
 const ASSET_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
-export function createGateway({ cfg, store, manager, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
+export function createGateway({ cfg, store, manager, kinds = KINDS, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
   const mail = createMailFlows({ cfg, store, mailer, audit });
   // Admin-editable settings: the stored overrides are applied to cfg now, and again on every change (policy.js).
   const policies = createPolicies({ cfg, store, log });
@@ -88,6 +89,8 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       active,
       maxSandboxes: cfg.maxSandboxesPerUser || null,
       maxRunning: cfg.maxRunningPerUser || null,
+      // The kinds this person can create (the operator's enabled list; per-account gating comes later).
+      kinds: cfg.enabledKinds.filter((k) => isKind(k, kinds)).map((k) => ({ id: k, label: kinds[k].label, description: kinds[k].description })),
       sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
     };
   }
@@ -469,8 +472,9 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
           const body = await readJson(req);
           const max = cfg.maxSandboxesPerUser;
           if (max && store.sandboxesOf(user.id).length >= max) throw new SandboxError('limit', `You can have up to ${max} sandboxes. Delete one to make another.`);
-          if (body.kind !== undefined && body.kind !== 'dsh') throw new SandboxError('invalid_name', 'Unknown sandbox type.'); // kinds are a later step (docs/plan-multi-sandbox.md)
-          const made = store.createSandbox(user.id, { name: body.name });
+          const kind = body.kind === undefined ? DEFAULT_KIND : body.kind; // only a missing kind means the default
+          if (!isKind(kind, kinds) || !cfg.enabledKinds.includes(kind)) throw new SandboxError('invalid_name', 'Unknown sandbox type.'); // only kinds the operator enabled
+          const made = store.createSandbox(user.id, { name: body.name, kind });
           audit.record('sandbox.created', { userId: user.id, sandboxId: made.id, kind: made.kind, ip: clientIp(req) });
           if (body.activate === true) store.setActiveSandbox(user.id, made.id);
           return json(res, 201, { sandbox: made.id, ...(await sandboxView(user)) });

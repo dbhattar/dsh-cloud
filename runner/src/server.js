@@ -1,7 +1,9 @@
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { Networks, networkName } from './network.js';
-import { LABEL, LLM_LABEL, LLM_LABEL_VALUE, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName, volumeNames } from './spec.js';
+import { KIND_LABEL, LABEL, LLM_LABEL, LLM_LABEL_VALUE, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName, volumeNames } from './spec.js';
+import { SPEC_KINDS } from './kinds.js';
+import { DEFAULT_KIND, isKind } from '../../common/kinds.js';
 
 const USER_ID = /^[1-9][0-9]{0,15}$/;
 const LLM_TOKEN = /^[A-Za-z0-9_-]{1,200}$/;
@@ -40,9 +42,10 @@ async function readJson(req) {
 
 /**
  * Narrow sandbox API on the control network (all but /healthz need `Authorization: Bearer RUNNER_SECRET`):
- *   GET    /v1/sandboxes              [{ userId, running }]
- *   GET    /v1/sandboxes/:id          { running, startedAt, llmManaged, volumeKey, exitCode, oomKilled } or 404
- *   POST   /v1/sandboxes/:id          { llmToken?, volumeKey? } create (409 if it exists); volumeKey is part of the volume names
+ *   GET    /v1/sandboxes              [{ userId, running, kind }]
+ *   GET    /v1/sandboxes/:id          { running, startedAt, llmManaged, volumeKey, kind, exitCode, oomKilled } or 404
+ *   POST   /v1/sandboxes/:id          { llmToken?, volumeKey?, kind? } create (409 if it exists); volumeKey is part of the volume names;
+ *                                     kind (default dsh) must be a registered kind (runner/src/kinds.js), else 400
  *   POST   /v1/sandboxes/:id/start    204; 409 { error: 'stale_network' } if its network was recreated
  *   POST   /v1/sandboxes/:id/stop     204
  *   GET    /v1/sandboxes/:id/activity { cpuNs, memBytes } cumulative CPU time and memory of the running container
@@ -50,7 +53,7 @@ async function readJson(req) {
  *                                     also its two volumes (the data is gone for good: this is how a sandbox is deleted)
  *   GET    /v1/sandboxes/:id/logs     { logs } (?tail=N, max 500)
  */
-export function createRunner({ cfg, docker, log = console.log, networks = new Networks({ docker, cfg, log }) }) {
+export function createRunner({ cfg, docker, log = console.log, networks = new Networks({ docker, cfg, log }), kinds = SPEC_KINDS }) {
   async function route(req, res, url) {
     const parts = url.pathname.split('/').filter(Boolean); // ['v1','sandboxes',id?,action?]
     if (parts[0] === 'v1' && parts[1] === 'usage' && parts.length === 2) {
@@ -73,7 +76,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
     if (id === undefined) {
       if (method !== 'GET') throw new HttpError(405, 'method not allowed');
       const list = await docker.list(LABEL);
-      return json(res, 200, list.map((c) => ({ userId: Number(c.Labels[LABEL]), running: c.State === 'running' })));
+      return json(res, 200, list.map((c) => ({ userId: Number(c.Labels[LABEL]), running: c.State === 'running', kind: c.Labels[KIND_LABEL] ?? DEFAULT_KIND })));
     }
     if (!USER_ID.test(id)) throw new HttpError(400, 'invalid user id');
     const name = containerName(id);
@@ -90,10 +93,13 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
         llmManaged: info.Config?.Labels?.[LLM_LABEL] === LLM_LABEL_VALUE,
         // Which account's volumes this container mounts (empty for one that predates keys); the gateway recreates a container whose key is not the account's.
         volumeKey: info.Config?.Labels?.[VOLUME_KEY_LABEL] ?? '',
+        // Which kind of sandbox this container is (a container made before kinds existed has no label and is the default kind).
+        kind: info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND,
       });
     }
     if (action === undefined && method === 'POST') {
-      const { llmToken, volumeKey = '' } = await readJson(req);
+      const { llmToken, volumeKey = '', kind = DEFAULT_KIND } = await readJson(req);
+      if (!isKind(kind, kinds)) throw new HttpError(400, 'invalid kind'); // before anything is created
       if (volumeKey !== '' && !(typeof volumeKey === 'string' && VOLUME_KEY.test(volumeKey))) throw new HttpError(400, 'invalid volumeKey');
       if (llmToken !== undefined && !(typeof llmToken === 'string' && LLM_TOKEN.test(llmToken))) {
         throw new HttpError(400, 'invalid llmToken');
@@ -101,7 +107,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       if (llmToken && !cfg.llmProxyUrl) throw new HttpError(400, 'llm proxy is not configured');
       if (await docker.inspect(name)) throw new HttpError(409, 'sandbox already exists');
       const hosts = await networks.ensure(id);
-      await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey));
+      await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey, kind, kinds));
       // Trust what the daemon made, not what was asked for: a daemon that quietly substitutes another runtime would leave every
       // sandbox on the host kernel. A mismatch removes the container and refuses.
       const made = await docker.inspect(name);

@@ -1,0 +1,201 @@
+{
+  "base": {
+    "PUBLIC_URL": "https://localhost/",
+    "RUNNER_SECRET": "runner-secret-0123456789",
+    "LLM_PROXY_URL": "http://llm-proxy:8081/",
+    "EGRESS_PROXY_URL": "http://egress-proxy:3128",
+    "SANDBOX_RUNTIME": "runsc"
+  },
+  "cases": {
+    "original": {
+      "Image": "dsh-sandbox:latest",
+      "Env": [
+        "DSH_PUBLIC_URL=https://localhost/",
+        "DSH_TRUSTED_HOST=localhost",
+        "LLM_PROXY_TOKEN=dshu_tok",
+        "LLM_BASE_URL=http://llm-proxy:8081/v1",
+        "DSH_DEFAULT_MODEL=openrouter/free",
+        "DSH_MODEL_NAME=Free models (automatic)",
+        "DSH_MODEL_MAX_TOKENS=16384",
+        "DSH_SHOW_SIGN_IN=false",
+        "HTTP_PROXY=http://egress-proxy:3128",
+        "HTTPS_PROXY=http://egress-proxy:3128",
+        "http_proxy=http://egress-proxy:3128",
+        "https_proxy=http://egress-proxy:3128",
+        "NO_PROXY=localhost,127.0.0.1,gateway,llm-proxy",
+        "no_proxy=localhost,127.0.0.1,gateway,llm-proxy",
+        "NODE_USE_ENV_PROXY=1"
+      ],
+      "Labels": {
+        "dsh-cloud.user": "7",
+        "dsh-cloud.llm": "proxy-v1",
+        "dsh-cloud.vkey": "a1b2c3d4e5f60718"
+      },
+      "HostConfig": {
+        "Binds": [
+          "dsh-data-7-a1b2c3d4e5f60718:/data/dsh",
+          "dsh-ws-7-a1b2c3d4e5f60718:/workspace"
+        ],
+        "NetworkMode": "dsh-net-7",
+        "ExtraHosts": [
+          "egress-proxy:172.19.255.252",
+          "gateway:172.19.255.250"
+        ],
+        "Memory": 1073741824,
+        "MemorySwap": 1073741824,
+        "NanoCpus": 1000000000,
+        "PidsLimit": 256,
+        "Ulimits": [
+          {
+            "Name": "nofile",
+            "Soft": 4096,
+            "Hard": 4096
+          }
+        ],
+        "ReadonlyRootfs": true,
+        "Tmpfs": {
+          "/tmp": "rw,exec,nosuid,nodev,size=256m"
+        },
+        "CapDrop": [
+          "ALL"
+        ],
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Runtime": "runsc",
+        "RestartPolicy": {
+          "Name": "no"
+        },
+        "LogConfig": {
+          "Type": "local",
+          "Config": {
+            "max-size": "10m",
+            "max-file": "3"
+          }
+        }
+      }
+    },
+    "extra": {
+      "Image": "dsh-sandbox:latest",
+      "Env": [
+        "DSH_PUBLIC_URL=https://localhost/",
+        "DSH_TRUSTED_HOST=localhost",
+        "LLM_PROXY_TOKEN=dshu_tok2",
+        "LLM_BASE_URL=http://llm-proxy:8081/v1",
+        "DSH_DEFAULT_MODEL=openrouter/free",
+        "DSH_MODEL_NAME=Free models (automatic)",
+        "DSH_MODEL_MAX_TOKENS=16384",
+        "DSH_SHOW_SIGN_IN=false",
+        "HTTP_PROXY=http://egress-proxy:3128",
+        "HTTPS_PROXY=http://egress-proxy:3128",
+        "http_proxy=http://egress-proxy:3128",
+        "https_proxy=http://egress-proxy:3128",
+        "NO_PROXY=localhost,127.0.0.1,gateway,llm-proxy",
+        "no_proxy=localhost,127.0.0.1,gateway,llm-proxy",
+        "NODE_USE_ENV_PROXY=1"
+      ],
+      "Labels": {
+        "dsh-cloud.user": "1000003",
+        "dsh-cloud.llm": "proxy-v1",
+        "dsh-cloud.vkey": "0011223344556677"
+      },
+      "HostConfig": {
+        "Binds": [
+          "dsh-data-1000003-0011223344556677:/data/dsh",
+          "dsh-ws-1000003-0011223344556677:/workspace"
+        ],
+        "NetworkMode": "dsh-net-1000003",
+        "ExtraHosts": [
+          "egress-proxy:172.19.255.252",
+          "gateway:172.19.255.250"
+        ],
+        "Memory": 1073741824,
+        "MemorySwap": 1073741824,
+        "NanoCpus": 1000000000,
+        "PidsLimit": 256,
+        "Ulimits": [
+          {
+            "Name": "nofile",
+            "Soft": 4096,
+            "Hard": 4096
+          }
+        ],
+        "ReadonlyRootfs": true,
+        "Tmpfs": {
+          "/tmp": "rw,exec,nosuid,nodev,size=256m"
+        },
+        "CapDrop": [
+          "ALL"
+        ],
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Runtime": "runsc",
+        "RestartPolicy": {
+          "Name": "no"
+        },
+        "LogConfig": {
+          "Type": "local",
+          "Config": {
+            "max-size": "10m",
+            "max-file": "3"
+          }
+        }
+      }
+    },
+    "legacy_no_key_no_token": {
+      "Image": "dsh-sandbox:latest",
+      "Env": [
+        "DSH_PUBLIC_URL=https://localhost/",
+        "DSH_TRUSTED_HOST=localhost",
+        "DSH_DEFAULT_MODEL=openrouter/free",
+        "DSH_MODEL_NAME=Free models (automatic)",
+        "DSH_MODEL_MAX_TOKENS=16384",
+        "DSH_SHOW_SIGN_IN=false"
+      ],
+      "Labels": {
+        "dsh-cloud.user": "3"
+      },
+      "HostConfig": {
+        "Binds": [
+          "dsh-data-3:/data/dsh",
+          "dsh-ws-3:/workspace"
+        ],
+        "NetworkMode": "dsh-net-3",
+        "ExtraHosts": [],
+        "Memory": 1073741824,
+        "MemorySwap": 1073741824,
+        "NanoCpus": 1000000000,
+        "PidsLimit": 256,
+        "Ulimits": [
+          {
+            "Name": "nofile",
+            "Soft": 4096,
+            "Hard": 4096
+          }
+        ],
+        "ReadonlyRootfs": true,
+        "Tmpfs": {
+          "/tmp": "rw,exec,nosuid,nodev,size=256m"
+        },
+        "CapDrop": [
+          "ALL"
+        ],
+        "SecurityOpt": [
+          "no-new-privileges"
+        ],
+        "Runtime": "runsc",
+        "RestartPolicy": {
+          "Name": "no"
+        },
+        "LogConfig": {
+          "Type": "local",
+          "Config": {
+            "max-size": "10m",
+            "max-file": "3"
+          }
+        }
+      }
+    }
+  }
+}
