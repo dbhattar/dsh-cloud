@@ -41,6 +41,12 @@ const PROBLEMS = {
       : 'All workspace slots are in use. Nothing is wrong with your account or your files. Try again in a few minutes.',
     action: RETRY,
   }),
+  running_limit: (p = {}) => ({
+    severity: 'warning',
+    title: 'Another workspace of yours is still working',
+    message: `You can have ${p.limit ?? 1} ${(p.limit ?? 1) === 1 ? 'workspace' : 'workspaces'} running at a time, and another one is busy with a task, so it was not stopped for this one. Wait for it to finish, or stop it, then start this one.`,
+    action: RETRY,
+  }),
   stopped_run_time: (p, cfg) => ({
     severity: 'warning',
     title: 'Your workspace reached its time limit',

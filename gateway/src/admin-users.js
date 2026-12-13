@@ -20,18 +20,28 @@ const orNull = async (fn) => {
 
 export function createUsersApi({ store, manager, audit, log = () => {} }) {
   /** Sandbox state words for one account: none, stopped, running, plus whether it is held and why. */
-  const sandboxOf = (id, listed) => {
-    const state = listed === undefined ? null : listed === 'running' ? 'running' : listed === 'stopped' ? 'stopped' : 'none';
-    const code = manager.heldCode(id);
-    return { state, held: code ? { code, title: problemFor(code, {}, manager.cfg).title } : null };
+  // An account can have several sandboxes: it counts as running if any is, stopped if it has one that is not, and is shown as held when
+  // any of them is (the first one's reason). `sandboxes` is how many it has.
+  const idsOf = (userId) => manager.sandboxIdsOf(userId);
+  const stateOf = (userId, rows) => {
+    if (rows === null) return undefined;
+    const states = idsOf(userId).map((id) => (rows.get(id) === undefined ? 'none' : rows.get(id) ? 'running' : 'stopped'));
+    return states.includes('running') ? 'running' : states.includes('stopped') ? 'stopped' : 'none';
+  };
+  const sandboxOf = (userId, listed) => {
+    const state = listed === undefined ? null : listed;
+    const code = idsOf(userId).map((id) => manager.heldCode(id)).find(Boolean);
+    return { state, sandboxes: idsOf(userId).length, held: code ? { code, title: problemFor(code, {}, manager.cfg).title } : null };
   };
 
   const detail = async (id) => {
     const account = store.accountById(id);
     if (!account) return null;
     const list = await orNull(() => manager.runner.list());
-    const listed = list ? (list.find((s) => s.userId === id)?.running ? 'running' : list.some((s) => s.userId === id) ? 'stopped' : 'none') : undefined;
-    const info = listed === 'running' ? await orNull(() => manager.runner.info(id)) : null;
+    const rows = list ? new Map(list.map((s) => [s.userId, s.running])) : null;
+    const listed = stateOf(id, rows);
+    const runningId = rows ? idsOf(id).find((sid) => rows.get(sid)) : undefined;
+    const info = runningId !== undefined ? await orNull(() => manager.runner.info(runningId)) : null;
     const usage = manager.llm ? await orNull(() => manager.llm.usage(id)) : null;
     const storage = await orNull(() => manager.storageByUser());
     return {
@@ -62,7 +72,7 @@ export function createUsersApi({ store, manager, audit, log = () => {} }) {
       sources: { runner: boxes !== null, proxy: manager.llm ? all !== null : null, storage: storage !== null },
       users: rows.map((r) => ({
         ...r,
-        sandbox: { ...sandboxOf(r.id, boxes === null ? undefined : running.has(r.id) ? (running.get(r.id) ? 'running' : 'stopped') : 'none') },
+        sandbox: { ...sandboxOf(r.id, stateOf(r.id, boxes === null ? null : running)) },
         tokens: used.has(r.id) ? { day: used.get(r.id).day.used, month: used.get(r.id).month.used, exhausted: used.get(r.id).exhausted } : null,
         storageBytes: storage ? (storage.get(r.id) ?? 0) : null,
       })),
@@ -82,7 +92,7 @@ export function createUsersApi({ store, manager, audit, log = () => {} }) {
         break;
       case 'restart':
         if (target.suspendedAt) return refuse('suspended', 'This account is suspended. Lift the suspension first.');
-        await manager.restart(id);
+        await manager.restart(store.activeSandboxId(id) ?? id); // the one the user works in; the others are not touched
         record();
         break;
       case 'signout': {

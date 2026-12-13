@@ -10,6 +10,7 @@ import { FEEDBACK_KINDS, WEB_DIST, appShellPage, feedbackPage, forgotPage, launc
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
+import { SandboxError } from './db.js';
 
 const COOKIE = 'gw_session';
 /** What a sign-up says for each state of an invite code. */
@@ -73,6 +74,23 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
     res.end(body);
   }
   const json = (res, status, obj) => send(res, status, JSON.stringify(obj), { 'content-type': 'application/json' });
+  /** The sandbox this account's browser is routed to (its only one, until it makes more). Everything the browser does goes to it. */
+  const activeOf = (user) => store.activeSandboxId(user.id) ?? user.id;
+  const SANDBOX_STATUS = { not_found: 404, name_taken: 409, last_sandbox: 409, invalid_name: 400, limit: 409 };
+  /** The account's sandboxes for the switcher: name, kind, state, how much it stores, and which one is active. */
+  async function sandboxView(user) {
+    const active = activeOf(user);
+    let bytes = new Map();
+    try {
+      bytes = await manager.storageBySandbox();
+    } catch {} // storage is shown when known, never guessed
+    return {
+      active,
+      maxSandboxes: cfg.maxSandboxesPerUser || null,
+      maxRunning: cfg.maxRunningPerUser || null,
+      sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
+    };
+  }
 
   const channel = new ChannelClient({ manager, cfg, log });
   const channelBusy = new Set(); // user ids with a spike message in flight
@@ -133,7 +151,7 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       }
     }
     if (path === '/gw/healthz') return send(res, 200, 'ok', { 'content-type': 'text/plain' });
-    if (req.method === 'POST' && !sameOrigin(req)) return send(res, 403, 'Forbidden', { 'content-type': 'text/plain' });
+    if (['POST', 'PATCH', 'DELETE'].includes(req.method) && !sameOrigin(req)) return send(res, 403, 'Forbidden', { 'content-type': 'text/plain' });
 
     const query = new URL(req.url, 'http://x').searchParams;
     const loginOptions = { allowSignup: true, inviteRequired: !cfg.allowSignup, canReset: mailer.enabled, canJoinWaitlist: !cfg.allowSignup };
@@ -389,10 +407,10 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       return json(res, 200, { welcomed: true });
     }
     if (path === '/gw/api/status' && req.method === 'GET') {
-      return json(res, 200, manager.status(user.id));
+      return json(res, 200, manager.status(activeOf(user)));
     }
     if (path === '/gw/api/limits' && req.method === 'GET') {
-      return json(res, 200, await manager.limits(user.id));
+      return json(res, 200, await manager.limits(user.id, activeOf(user)));
     }
     if (path === '/gw/api/usage' && req.method === 'GET') {
       if (!manager.llm) return json(res, 404, { error: 'metering is not enabled' });
@@ -407,9 +425,10 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       }
     }
     if (path === '/gw/api/start' && req.method === 'POST') {
-      manager.touch(user.id);
-      manager.ensure(user.id, { explicit: true }).catch(() => {}); // outcome is reported through /gw/api/status
-      return json(res, 202, manager.status(user.id));
+      const sid = activeOf(user);
+      manager.touch(sid);
+      manager.ensure(sid, { explicit: true }).catch(() => {}); // outcome is reported through /gw/api/status
+      return json(res, 202, manager.status(sid));
     }
     // Spike, off unless CHANNEL_SPIKE=1: what an inbound chat message would do after the sender was matched to this account.
     if (path === '/gw/api/channel-spike' && req.method === 'POST' && cfg.channelSpike) {
@@ -418,7 +437,7 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 2000) return json(res, 400, { error: 'text is required (at most 2000 characters)' });
       channelBusy.add(user.id);
       try {
-        const out = await channel.send(user.id, body.text, { sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined, approve: async () => (body.approve === 'allowed-once' ? 'allowed-once' : 'rejected'), timeoutMs: Math.min(Number(body.timeoutMs) || 60000, 300000) });
+        const out = await channel.send(activeOf(user), body.text, { sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined, approve: async () => (body.approve === 'allowed-once' ? 'allowed-once' : 'rejected'), timeoutMs: Math.min(Number(body.timeoutMs) || 60000, 300000) });
         return json(res, 200, out);
       } catch (e) {
         log(`channel spike failed user=${user.id}: ${e.message}`);
@@ -429,16 +448,58 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
     }
     if (path === '/gw/api/stop' && req.method === 'POST') {
       // ?hold=1 (the app's Stop button): stay stopped until the user starts it again, instead of waking on the next request.
-      if (new URL(req.url, 'http://x').searchParams.get('hold') === '1') await manager.stopAndHold(user.id);
+      if (new URL(req.url, 'http://x').searchParams.get('hold') === '1') await manager.stopAndHold(activeOf(user));
       else {
-        const info = await manager.runner.info(user.id);
-        if (info?.running) await manager.stop(user.id, 'user');
+        const info = await manager.runner.info(activeOf(user));
+        if (info?.running) await manager.stop(activeOf(user), 'user');
       }
       return json(res, 200, { state: 'stopped' });
     }
     if (path === '/gw/api/restart' && req.method === 'POST') {
-      await manager.restart(user.id); // returns once the old container is stopped and the new start is under way
-      return json(res, 202, manager.status(user.id));
+      await manager.restart(activeOf(user)); // returns once the old container is stopped and the new start is under way
+      return json(res, 202, manager.status(activeOf(user)));
+    }
+
+    const sbRoute = /^\/gw\/api\/sandboxes(?:\/([1-9][0-9]{0,15})(\/activate)?)?$/.exec(path);
+    if (sbRoute) {
+      const id = sbRoute[1] ? Number(sbRoute[1]) : null;
+      try {
+        if (id === null && req.method === 'GET') return json(res, 200, await sandboxView(user));
+        if (id === null && req.method === 'POST') {
+          const body = await readJson(req);
+          const max = cfg.maxSandboxesPerUser;
+          if (max && store.sandboxesOf(user.id).length >= max) throw new SandboxError('limit', `You can have up to ${max} sandboxes. Delete one to make another.`);
+          if (body.kind !== undefined && body.kind !== 'dsh') throw new SandboxError('invalid_name', 'Unknown sandbox type.'); // kinds are a later step (docs/plan-multi-sandbox.md)
+          const made = store.createSandbox(user.id, { name: body.name });
+          audit.record('sandbox.created', { userId: user.id, sandboxId: made.id, kind: made.kind, ip: clientIp(req) });
+          if (body.activate === true) store.setActiveSandbox(user.id, made.id);
+          return json(res, 201, { sandbox: made.id, ...(await sandboxView(user)) });
+        }
+        if (id !== null && !sbRoute[2] && req.method === 'PATCH') {
+          const body = await readJson(req);
+          store.renameSandbox(user.id, id, body.name);
+          return json(res, 200, await sandboxView(user));
+        }
+        if (id !== null && sbRoute[2] && req.method === 'POST') {
+          store.setActiveSandbox(user.id, id);
+          manager.touch(id);
+          audit.record('sandbox.activated', { userId: user.id, sandboxId: id });
+          return json(res, 200, await sandboxView(user));
+        }
+        if (id !== null && !sbRoute[2] && req.method === 'DELETE') {
+          const target = store.sandbox(id);
+          if (!target || target.userId !== user.id) throw new SandboxError('not_found', 'No such sandbox.');
+          if (store.sandboxesOf(user.id).length <= 1) throw new SandboxError('last_sandbox', 'A sandbox cannot be deleted while it is your only one.');
+          // The container, network, volumes and token first, the row last: if the runner fails the sandbox stays listed and this can be repeated.
+          await manager.destroy(id);
+          store.deleteSandbox(user.id, id);
+          audit.record('sandbox.deleted', { userId: user.id, sandboxId: id, ip: clientIp(req) });
+          return json(res, 200, await sandboxView(user));
+        }
+      } catch (e) {
+        if (e instanceof SandboxError) return json(res, SANDBOX_STATUS[e.code] ?? 400, { error: e.message, code: e.code });
+        throw e;
+      }
     }
     return json(res, 404, { error: 'not found' });
   }
@@ -465,24 +526,25 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
         }
         return json(res, 401, { error: 'unauthenticated' });
       }
-      manager.touch(user.id);
+      const sid = activeOf(user);
+      manager.touch(sid);
       // Top-level browser navigations get the account shell; the harness itself loads in its iframe.
       if (req.method === 'GET' && req.headers['sec-fetch-dest'] === 'document') {
         const src = req.url.startsWith('//') ? '/' : req.url;
-        manager.releaseUserHold?.(user.id); // coming back to the app ends a stop the user asked for
+        manager.releaseUserHold?.(sid); // coming back to the app ends a stop the user asked for
         return send(res, 200, appShellPage({ email: user.email, src, workspaceName: cfg.workspaceName }));
       }
-      const sb = await manager.ready(user.id);
+      const sb = await manager.ready(sid);
       if (!sb) {
-        manager.ensure(user.id).catch(() => {}); // failure is surfaced via /gw/api/status
+        manager.ensure(sid).catch(() => {}); // failure is surfaced via /gw/api/status
         if ((req.headers.accept ?? '').includes('text/html')) {
           return send(res, 503, launchingPage(), { 'retry-after': '2' });
         }
         return json(res, 503, { error: 'sandbox starting' });
       }
       proxyHttp(req, res, sb, (e) => {
-        log(`proxy error user=${user.id}: ${e.message}`);
-        manager.invalidate(user.id);
+        log(`proxy error user=${user.id} sandbox=${sid}: ${e.message}`);
+        manager.invalidate(sid);
       });
     } catch (e) {
       log(`request error: ${e.stack ?? e}`);
@@ -501,14 +563,15 @@ export function createGateway({ cfg, store, manager, log = console.log, audit = 
       const user = userOf(req);
       if (!user) return reject('401 Unauthorized');
       if (!sameOrigin(req)) return reject('403 Forbidden');
-      const sb = await manager.ensure(user.id);
+      const sid = activeOf(user);
+      const sb = await manager.ensure(sid);
       if (socket.destroyed) return; // the client left while the sandbox was starting
       proxyUpgrade(req, socket, head, sb, {
-        onOpen: () => manager.wsOpen(user.id),
-        onClose: () => manager.wsClose(user.id),
+        onOpen: () => manager.wsOpen(sid),
+        onClose: () => manager.wsClose(sid),
         onError: (e) => {
-          log(`ws proxy error user=${user.id}: ${e.message}`);
-          manager.invalidate(user.id);
+          log(`ws proxy error user=${user.id} sandbox=${sid}: ${e.message}`);
+          manager.invalidate(sid);
         },
       });
     } catch (e) {

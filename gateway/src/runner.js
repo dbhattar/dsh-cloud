@@ -37,8 +37,9 @@ export class RunnerClient {
     await this.#call('POST', `/${userId}/stop`);
   }
   /** Remove the container; volumes stay. */
-  async remove(userId, { network = false } = {}) {
-    await this.#call('DELETE', `/${userId}${network ? '?network=1' : ''}`);
+  async remove(userId, { network = false, volumes = false, volumeKey = '' } = {}) {
+    const q = [network && 'network=1', volumes && 'volumes=1', volumes && volumeKey && `volumeKey=${encodeURIComponent(volumeKey)}`].filter(Boolean).join('&');
+    await this.#call('DELETE', `/${userId}${q ? `?${q}` : ''}`);
   }
   async logs(userId, tail = 100) {
     return (await this.#call('GET', `/${userId}/logs?tail=${tail}`)).data.logs;

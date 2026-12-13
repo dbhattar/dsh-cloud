@@ -1,6 +1,6 @@
 # Several sandboxes per user
 
-Written 2026-12-12. Status: **part 1 of 4 built (the data, the runner's tests, the proxy tokens); nothing a user can see has changed yet.** Parts 2 to 4 are planned here and not built.
+Written 2026-12-12. Status: **parts 1 and 2 of 4 built (the data and proxy tokens; the gateway and its API); nothing a user can see has changed yet, because the web UI is part 3.** Parts 3 and 4 are planned here and not built.
 
 A user can have more than one sandbox (one per client, for example: [plan-phase-6.md](plan-phase-6.md), "Engagements"), create and delete them from the web UI, and later choose a *kind* of sandbox. This page records what was decided, why, and what each part changes.
 
@@ -9,7 +9,7 @@ A user can have more than one sandbox (one per client, for example: [plan-phase-
 | Question | Decision | Consequence |
 | --- | --- | --- |
 | How does the browser say which sandbox it is using? | **One sandbox is active at a time, held on the server** (`users.active_sandbox_id`), not in a cookie, a path or a subdomain | Routing stays session to user to one sandbox; no path rewriting for the harness, no wildcard certificate. Two tabs cannot show two sandboxes at once: switching in one tab moves the other at its next request. |
-| How many may a user create, and run? | **Unlimited created; the number running is an operator setting** (`MAX_RUNNING_PER_USER`, planned default 1) | The bound on creating is the per-user disk cap, which has to add up all of a user's sandboxes (part 2). Stopped sandboxes keep their volumes, so they count. |
+| How many may a user create, and run? | **Created: no fixed number by design, but `MAX_SANDBOXES_PER_USER` (default 25, 0 = unlimited) is a guard rail; running: an operator setting** (`MAX_RUNNING_PER_USER`, default 1) | The bound that matters is the per-user disk cap, which now adds up all of a user's sandboxes. Stopped sandboxes keep their volumes, so they count. The default of 25 is a deliberate deviation from "unlimited": every sandbox is a Docker network, and an unbounded loop of creates from one account would use up the address pool; set it to 0 to remove the guard. |
 | Network | **One internal network per sandbox** | One sandbox cannot reach another, even the same user's. Costs more networks (the default pool allows about 16,000 `/28`s). |
 
 ## The id scheme (part 1)
@@ -43,14 +43,43 @@ The proxy used to keep one token per user and a new one replaced the old. A seco
 3. **UI.** A sandbox switcher in the shell's account bar, a create dialog, a status per sandbox, delete with a typed-name confirmation, in a real browser as `AGENTS.md` requires.
 4. **Kinds of sandbox.** `sandboxes.kind` exists (default `dsh`) and is carried through; part 4 gives it meaning (a different image or spec per kind, for example an ARTEX-style tool). Each kind's spec stays a fixed one built by the runner.
 
+## The gateway (part 2)
+
+`SandboxManager` is keyed by **sandbox id** now. To keep the change small the parameters in `gateway/src/sandbox.js` are still named `userId`; a comment at the top of the class says they are sandbox ids, and for a user's first sandbox the two are equal, so the single-sandbox world is a special case and the existing tests pass unchanged. The manager is given `ownerOf(id)` and `sandboxIdsOf(userId)` (from the store; the defaults are the identity and a one-element list), and `volumeKeyOf` takes a sandbox id.
+
+What changed, and the rule behind each:
+
+- **Routing.** The browser is routed to its **active** sandbox (`store.activeSandboxId`) for the shell, the proxied requests, the websocket, `/gw/api/status|limits|start|stop|restart` and the channel spike. A websocket remembers the sandbox it was opened to, so switching does not mix up the open-socket counts.
+- **API.** `GET /gw/api/sandboxes` (list with `active`, state, storage, `maxSandboxes`, `maxRunning`; the volume key is never sent), `POST` (create; `{name, activate?}`; `kind` other than `dsh` is refused until part 4; creating neither starts nor switches), `PATCH /:id` (rename), `POST /:id/activate`, `DELETE /:id`. Another account's id is "not found". The same-origin check now covers `PATCH` and `DELETE` as well as `POST`.
+- **Running cap.** `MAX_RUNNING_PER_USER` (default 1; 0 = no cap). Starting a sandbox while the person is at the cap stops their least recently used other running sandbox(es) (audited as `sandbox.stop` with `by: switched`) so that switching "just works". A sandbox whose agent is busy, or still starting, is never stopped under them: that start is refused with the designed state `running_limit` ("Another workspace of yours is still working"). The check does not call the runner for an account with one sandbox.
+- **Storage.** The limit is per person: `MAX_DISK_MB` is compared with the sum over all their sandboxes, and past it **every** running sandbox of theirs is stopped as `stopped_disk`. A volume whose sandbox no longer has a row (deleted) is charged to nobody; the host-wide total still includes it.
+- **Delete.** `manager.destroy(id)` revokes the sandbox's proxy token and has the runner remove its container, its network **and both volumes** (new: `DELETE /v1/sandboxes/:id?network=1&volumes=1&volumeKey=<16 hex>`, the key validated before anything is removed), then the gateway deletes the row. In that order, so that a runner failure leaves the sandbox listed and the delete can be repeated; the other order would leave volumes nobody owns. The files are gone for good; part 3 makes the UI say so and ask for the sandbox's name.
+- **Suspend / unsuspend / admin stop** act on all of an account's sandboxes (one proxy revoke covers every token). The admin "restart" restarts the one the user is working in. The admin user list and detail show one state for the account (running if any is) and how many sandboxes it has.
+- **Audit.** Events carry the user id as before, plus `sandboxId` when it is not the user's first sandbox; new events `sandbox.created`, `sandbox.activated`, `sandbox.deleted`, `sandbox.destroy`. The "task finished" mail is about the person.
+- **A bug in part 1, found here:** the start-up backfill that gives every account its original sandbox row ran for every account at every start, so deleting an account's *original* sandbox (allowed once it has another) would have brought it back at the next gateway restart. It now only fills in accounts that have no sandbox at all. Test: `tests/gateway/sandboxes-store.test.mjs`, fails against the old statement.
+
+Decided here: switching is not blocked by a running sandbox, it moves the cap (above); a sandbox cannot be started "in the background" while another is active, because every browser request goes to the active one.
+
 ## Known gaps and open questions
 
-- **Busy detection is per user.** The proxy reports model activity by user id, so with several sandboxes the gateway cannot tell which one is busy. Part 2 either keeps all of a user's running sandboxes up while any is busy, or the proxy reports activity by sandbox.
+- **Busy detection is per user.** The proxy reports model activity by user id, so the gateway cannot tell which sandbox made a call. Part 2 chose the conservative reading: the model signal marks every detached sandbox of that user as busy (it is kept up until `MAX_BUSY_SECONDS`); the CPU signal is per container and exact. With the running cap at 1 this cannot matter, because only one runs.
 - **Egress limits are per source address**, and each sandbox now has its own network and address, so a user with several running sandboxes gets several egress budgets. The running cap bounds that; keying those limits by user would be a change in the egress proxy.
-- **Capacity.** `MAX_RUNNING_SANDBOXES` and the waiting room assume the requester is not already counted ("running containers other than this user's"); with several sandboxes per user that needs rethinking (part 2).
+- **Capacity.** `MAX_RUNNING_SANDBOXES` and the waiting room count running *containers* (the requester's own sandbox excluded), which is the right unit; the person's own other running sandboxes are made room for first (running cap), before the capacity check. Not tested together with a cap above 1.
 - **Account deletion** does not exist yet; it will have to remove every sandbox of the account.
 - **Backups** back up volumes by name pattern, which already covers the new ids; restoring one sandbox's volumes into a database that lacks its row is not handled ([backup.md](backup.md)).
-- **Admin overview and user pages** count and show one workspace per account (part 2).
+- **Admin overview** counts containers (running / total), not accounts; the per-account pages show an aggregate state. There is no admin view of one account's individual sandboxes yet.
+- **Deleting needs the runner:** if the runner is down the delete fails with a 500 and the sandbox stays; there is no "delete when it comes back" queue.
+- **Orphans:** a gateway that dies between the runner's removal and the row delete leaves a row for a sandbox with nothing behind it; starting it just creates a new empty one. A volume left by a failed removal is charged to nobody and only shows in the host total.
+
+## What is verified, and what is not (part 2)
+
+Verified (Mac, Node 24.2, in-memory fakes for the runner, proxy and sandbox; no Docker):
+
+- `tests/gateway/multi-sandbox.test.mjs` (18 tests): the running cap (switching, busy refusal, 0 = off, other people not counted), a token per sandbox, per-person storage and attribution, `destroy`, suspend/unsuspend over all sandboxes, `limits()`, the agent-finished hook, and over HTTP: list, create (limits, names, kind), rename, activate, that status/start/stop follow the active sandbox, delete (order, fall-back of the active one, last one refused, runner failure), cross-site refusal and other accounts' ids. Mutation checks: with the cap check removed three of these fail; with `/gw/api/status` back on the user id the routing test fails.
+- `tests/runner/runner.test.mjs`: the volume deletion (names, plain DELETE keeps them, bad keys refused before anything is removed).
+- `tests/gateway/sandboxes-store.test.mjs`: the backfill fix.
+
+**Not verified:** the live stack (the Docker suites were not run, as in part 1), Docker's real volume removal (`DELETE /volumes/:name` is exercised only against a fake; Docker refuses with 409 for a volume still mounted, which `destroy` avoids by removing the container first), and any browser behaviour: there is no UI until part 3.
 
 ## What is verified, and what is not (part 1)
 

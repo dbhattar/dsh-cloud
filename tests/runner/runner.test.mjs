@@ -126,6 +126,9 @@ function fakeDocker() {
       state.exists = false;
       state.running = false;
     },
+    async removeVolume(name) {
+      (state.removedVolumes ??= []).push(name);
+    },
     async logs() {
       return 'dsh web: https://localhost/?token=abc\n';
     },
@@ -381,6 +384,31 @@ test('DELETE keeps the user network; DELETE ?network=1 removes it', async () => 
     await client.remove(1, { network: true });
     assert.equal(docker.state.nets['dsh-net-1'], undefined);
     assert.equal((await raw(url, '/v1/sandboxes/1?network=1', { method: 'DELETE', secret: null })).status, 401);
+  });
+});
+
+test('DELETE ?volumes=1 removes the sandbox\'s two volumes by their keyed names (the data is gone); a plain DELETE never touches them', async () => {
+  await withRunner(async ({ client, docker, url }) => {
+    await client.create(1_000_007, 'dshu_a', '0123456789abcdef');
+    await client.remove(1_000_007);
+    assert.equal(docker.state.removedVolumes, undefined, 'a plain delete keeps the volumes');
+    await client.remove(1_000_007, { network: true, volumes: true, volumeKey: '0123456789abcdef' });
+    assert.deepEqual(docker.state.removedVolumes, ['dsh-data-1000007-0123456789abcdef', 'dsh-ws-1000007-0123456789abcdef']);
+    assert.equal(docker.state.nets['dsh-net-1000007'], undefined, 'and its network goes with it');
+    // a sandbox that predates keys has the plain names
+    docker.state.removedVolumes = [];
+    await client.create(5, 'dshu_a');
+    await client.remove(5, { volumes: true });
+    assert.deepEqual(docker.state.removedVolumes, ['dsh-data-5', 'dsh-ws-5']);
+    // the key is part of a volume name: nothing but 16 hex characters is accepted
+    await client.create(5, 'dshu_a');
+    for (const bad of ['../../etc', 'ZZZZZZZZZZZZZZZZ', '0123456789abcde', '0123456789abcdef0']) {
+      docker.state.removedVolumes = [];
+      assert.equal((await raw(url, `/v1/sandboxes/5?volumes=1&volumeKey=${encodeURIComponent(bad)}`, { method: 'DELETE' })).status, 400, bad);
+      assert.deepEqual(docker.state.removedVolumes, [], 'nothing was removed');
+      assert.equal(docker.state.exists, true, 'and the container was not removed either');
+    }
+    assert.equal((await raw(url, '/v1/sandboxes/5?volumes=1', { method: 'DELETE', secret: null })).status, 401);
   });
 });
 

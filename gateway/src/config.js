@@ -41,6 +41,8 @@ export function loadConfig(env = process.env) {
     auditRetentionDays: int('AUDIT_RETENTION_DAYS', 90), // 0 = keep forever
     // Capacity and abuse limits; 0 turns each off.
     maxRunningSandboxes: int('MAX_RUNNING_SANDBOXES', 0),
+    maxRunningPerUser: int('MAX_RUNNING_PER_USER', 1), // how many of one person's sandboxes run at once; 0 = no cap
+    maxSandboxesPerUser: int('MAX_SANDBOXES_PER_USER', 25), // how many one person may create; 0 = no cap
     evictAfterIdleSeconds: int('EVICT_AFTER_IDLE_SECONDS', 300), // when full, only sandboxes idle this long may be stopped for a newcomer
     // The waiting room: when full and nothing can be stopped, a newcomer waits in line up to this long and is started as a place
     // frees, instead of being refused. 0 = refuse at once (the old behaviour). Only the first MAX_WAITING are admitted to the line.

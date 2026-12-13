@@ -129,9 +129,10 @@ export class Store {
     if (!columns.includes('vol_key')) this.db.exec('ALTER TABLE users ADD COLUMN vol_key TEXT'); // NULL: an account that predates volume keys keeps the old volume names
     if (!columns.includes('mail_notices')) this.db.exec('ALTER TABLE users ADD COLUMN mail_notices INTEGER NOT NULL DEFAULT 1');
     if (!columns.includes('active_sandbox_id')) this.db.exec('ALTER TABLE users ADD COLUMN active_sandbox_id INTEGER'); // NULL: the account's oldest sandbox
-    // Every account that has no sandbox row gets its original one: same id as the user, same volume key (or none), so nothing is renamed.
+    // Every account that has NO sandbox row gets its original one: same id as the user, same volume key (or none), so nothing is renamed.
     // Safe to run at every start; it also covers accounts created by a release that predates sandboxes (after a rollback and a new deploy).
-    this.db.exec("INSERT OR IGNORE INTO sandboxes (id, user_id, name, kind, vol_key, created_at) SELECT id, id, 'Workspace', 'dsh', vol_key, created_at FROM users");
+    // Only accounts with none: one whose original sandbox was deleted (it may be deleted once they have another) must not get it back.
+    this.db.exec("INSERT OR IGNORE INTO sandboxes (id, user_id, name, kind, vol_key, created_at) SELECT id, id, 'Workspace', 'dsh', vol_key, created_at FROM users WHERE NOT EXISTS (SELECT 1 FROM sandboxes s WHERE s.user_id = users.id)");
   }
   addAudit({ ts = Date.now(), event, userId = null, ip = null, detail = {} }) {
     this.db.prepare('INSERT INTO audit (ts, event, user_id, ip, detail) VALUES (?, ?, ?, ?, ?)').run(ts, event, userId, ip, JSON.stringify(detail));
