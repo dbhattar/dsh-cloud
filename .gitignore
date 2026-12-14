@@ -16,3 +16,4 @@ backups/
 # Image digests written by scripts/publish-images.sh and the images workflow (artifact images-env). They go into the server's .env by hand
 # (docs/deploy-images.md), never into git: each release has new ones.
 images.env
+artex.env

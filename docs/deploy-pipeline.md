@@ -101,11 +101,21 @@ A deploy that fails its checks rolls back by itself and the job fails with the r
 
 **A rollback does not undo data.** It puts the previous code on the current database. That is safe only while schema changes are additive, which they are today (`CREATE ... IF NOT EXISTS` and `ADD COLUMN` with a default, no `DROP` or `RENAME`); `tests/gateway/schema-additive.test.mjs` fails if a change breaks that. To go back to the *data* of before a release, restore the backup the deploy took ([backup.md](backup.md)).
 
+## The ARTEX image
+
+The ARTEX sandbox image is released on its own (see [deploy-images.md](deploy-images.md#the-artex-image)), so a normal release stays small and keeps its five-line contract. Run the workflow `artex-image` by hand (Actions, "Run workflow"), tick `deploy` to also put it on the server. On the server the verb is:
+
+```
+scripts/vps/deploy.sh artex-image < artex.env     # as the CI key does over SSH; one line: ARTEX_SANDBOX_IMAGE=<prefix>-sandbox-artex@sha256:<64 hex>
+```
+
+It takes the lock, runs the same preflight as a deploy (`.env` mode, gVisor, prefix), checks the one line (this project's ARTEX repository, by digest, nothing else), **pulls the image before changing anything** (a failed pull, or a full disk, leaves `.env` and the runner as they were; look at `df` first, it needs about 10 GB), writes `ARTEX_SANDBOX_IMAGE` into `.env`, and recreates **only the runner** (`up -d --no-deps`), so running sandboxes of any kind are not touched; sandboxes already running keep the image they started from until they are restarted. If the runner does not come up healthy, the previous value (or no line) is put back and the runner started again (exit 4). The previous value is kept in `.deploy/artex-previous.env`; to go back later, run it again with that line. A normal `deploy` or `rollback` leaves the ARTEX line alone. `status` shows it.
+
 ## What each credential can do
 
 | Credential | Can | Cannot |
 | --- | --- | --- |
-| The CI deploy key (forced command, `restrict`) | run `scripts/vps/deploy.sh` with the verbs deploy, rollback, status; send five digest lines | open a shell, forward ports, run any other command, read `.env`, choose a registry or repository, send a tag, run `restart.sh --wipe` or `compose down -v` |
+| The CI deploy key (forced command, `restrict`) | run `scripts/vps/deploy.sh` with the verbs deploy, rollback, status, artex-image; send five digest lines (or the one ARTEX line) | open a shell, forward ports, run any other command, read `.env`, choose a registry or repository, send a tag, run `restart.sh --wipe` or `compose down -v` |
 | The GitHub Environment `production` | hold the key and the host settings; decide who approves | be read by the build job, a pull request or another workflow (the secrets exist only for the `deploy` job, after approval) |
 | The reviewer | approve or refuse a deploy | skip the checks on the server |
 | Whoever controls this repository's workflows and the registry namespace | change what a release contains | nothing below stops this: **there is no image signing or scanning yet**. A compromised GitHub account or a reviewer who approves without looking can deploy bad images under the right names. Turn on 2FA, require reviews on pull requests to `main`, and read the commit and the digests before approving |

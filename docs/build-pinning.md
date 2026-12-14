@@ -53,6 +53,7 @@ The lock pins **one commit** of the harness repository: `repo=`, `commit=`, `dir
 | --- | --- | --- |
 | `unit` | builds the gateway pages (`npm ci && npm run build`), then `tests/run.sh unit` on Node 24.23.0 | 15 min |
 | `checks` | pin check, harness lock well-formed and clean (`dirty=no`, `repo=`), `sh -n` on every script, `docker compose config` | 10 min |
+| `artex-image.yml` (own workflow, manual only) | `publish-images.sh --artex`: the one ARTEX image (public base pinned by digest in `sandbox-artex/Dockerfile`, no harness) pushed, one digest out; optional deploy of that line | 90 min, never run yet |
 | `images.yml` (own workflow, manual or `v*` tag) | harness from the locked commit, `build-harness.sh --locked`, `publish-images.sh`: five images pushed, digests out | 60 min, never run yet |
 | `images` | builds gateway, runner, llm-proxy and egress-proxy | 20 min |
 | `acceptance` | manual (`workflow_dispatch`) on a self-hosted runner labelled `gvisor`: builds the harness `--locked`, runs the phase 2, 3 and 4 suites under `runsc` | 60 min |

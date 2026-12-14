@@ -117,3 +117,38 @@ test('registry and tag are checked, not interpolated: a scheme, an upper-case na
   assert.equal(w.run(['--registry', 'ghcr.io/x/y', '--tag', '-bad']).status, 2);
   assert.deepEqual(w.calls().filter((c) => /^(build|push) /.test(c)), []);
 });
+
+// ---- --artex: the ARTEX sandbox image, a release of its own ----
+test('--artex builds and pushes only the ARTEX image, from sandbox-artex, and writes one ARTEX_SANDBOX_IMAGE digest line to artex.env (images.env is not touched)', () => {
+  const w = world();
+  const r = w.run(['--artex', ...GOOD]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const calls = w.calls();
+  assert.deepEqual(calls.filter((c) => /^(build|push) /.test(c)), ['build -t ghcr.io/someone/dsh-cloud-sandbox-artex:sha-abc sandbox-artex', 'push ghcr.io/someone/dsh-cloud-sandbox-artex:sha-abc']);
+  assert.equal(readFileSync(join(w.repo, 'artex.env'), 'utf8'), `ARTEX_SANDBOX_IMAGE=ghcr.io/someone/dsh-cloud-sandbox-artex@sha256:${'7'.padStart(64, '0')}\n`);
+  assert.equal(existsSync(join(w.repo, 'images.env')), false);
+  assert.ok(!calls.some((c) => c.includes('REQUIRE_CLEAN_HARNESS')), 'no harness is involved');
+});
+
+test('--artex needs no harness build: a dirty or missing one does not stop it, while the same state still stops the five', () => {
+  const dirty = world({ buildInfo: 'commit=0000000000000000000000000000000000000000\ndirty=yes\n' });
+  assert.equal(dirty.run(['--artex', ...GOOD]).status, 0);
+  assert.notEqual(dirty.run(GOOD).status, 0, 'the five are still refused');
+});
+
+test('--artex still refuses uncommitted changes to tracked files, builds nothing with --dry-run, and honours --out', () => {
+  const w = world();
+  writeFileSync(join(w.repo, 'scripts', 'publish-images.sh'), readFileSync(join(w.repo, 'scripts', 'publish-images.sh'), 'utf8') + '\n# edit\n');
+  const refused = w.run(['--artex', ...GOOD]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /uncommitted changes/);
+  assert.deepEqual(w.calls().filter((c) => /^build /.test(c)), []);
+  const clean = world();
+  const dry = clean.run(['--artex', '--dry-run', '--out', 'custom.env', ...GOOD]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(clean.calls(), [], 'nothing ran');
+  assert.match(dry.stdout, /would run: docker build -t ghcr\.io\/someone\/dsh-cloud-sandbox-artex:sha-abc sandbox-artex/);
+  const custom = clean.run(['--artex', '--out', 'custom.env', ...GOOD]);
+  assert.equal(custom.status, 0, custom.stderr);
+  assert.match(readFileSync(join(clean.repo, 'custom.env'), 'utf8'), /^ARTEX_SANDBOX_IMAGE=.*-sandbox-artex@sha256:0*7\n$/);
+});
