@@ -1,0 +1,114 @@
+# Build the ARTEX sandbox image (sandbox-artex/, about 9 GB) and publish it to GitHub's container registry by digest, and optionally put it on the
+# production server (docs/deploy-images.md, "The ARTEX image"). It is a release of its own, started by hand: the five images of images.yml never carry it,
+# so an ordinary release stays small and quick. Its base is the public ARTEX image, pinned by digest in sandbox-artex/Dockerfile; no harness and no
+# secret is involved in the build. Not yet run on GitHub.
+#
+# Deploying: a manual run deploys only when its "deploy" box is ticked. The deploy job waits for a reviewer to approve it in the GitHub Environment
+# "production", refuses a commit that is not on main, and sends the one digest line over SSH to the key that can run scripts/vps/deploy.sh and nothing
+# else (the verb artex-image). It uses the same secrets and variables as images.yml, and only in that Environment.
+name: artex-image
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Put the built image on the production server (a reviewer must approve it first)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space for a 9 GB image (the runner has about 14 GB free)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker image prune -af >/dev/null || true
+          df -h /
+      - name: Log in to the registry
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+      - name: Build and push the ARTEX image
+        run: |
+          registry="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')"
+          scripts/publish-images.sh --artex --registry "$registry" --tag "sha-$GITHUB_SHA" --out artex.env
+      - name: Show the digest
+        run: |
+          { echo '### ARTEX image digest'; echo; echo '```'; cat artex.env; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artex-env
+          path: artex.env
+          if-no-files-found: error
+
+  deploy:
+    needs: publish
+    if: inputs.deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Deploy only a commit that is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "refusing to deploy $GITHUB_SHA: it is not on main" >&2; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: artex-env
+      - name: Check the digest before sending it anywhere
+        run: |
+          set -eu
+          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')"
+          [ "$(grep -c . artex.env)" = 1 ] || { echo "artex.env must hold exactly one line" >&2; exit 1; }
+          grep -Eq "^ARTEX_SANDBOX_IMAGE=${repo}-sandbox-artex@sha256:[0-9a-f]{64}$" artex.env || { echo "artex.env has no valid ARTEX_SANDBOX_IMAGE line for $repo" >&2; exit 1; }
+      - name: Check the deploy settings
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+        run: |
+          set -eu
+          printf '%s' "$DEPLOY_HOST" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*$' || { echo "variable DEPLOY_HOST must be a host name or address (set it in the production environment)" >&2; exit 1; }
+          printf '%s' "$DEPLOY_USER" | grep -Eq '^[a-z_][a-z0-9_-]*$' || { echo "variable DEPLOY_USER must be a user name (set it in the production environment)" >&2; exit 1; }
+          printf '%s' "$DEPLOY_DOMAIN" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$' || { echo "variable DEPLOY_DOMAIN must be the site's host name (set it in the production environment)" >&2; exit 1; }
+      - name: Install the deploy key and the pinned host key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          [ -n "$DEPLOY_SSH_KEY" ] || { echo "secret DEPLOY_SSH_KEY is not set in the production environment" >&2; exit 1; }
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "variable DEPLOY_KNOWN_HOSTS is not set in the production environment (the server's host key line)" >&2; exit 1; }
+          install -d -m 700 "$HOME/.ssh"
+          ( umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"; printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts" )
+      - name: Put the image on the server over SSH (the key can run scripts/vps/deploy.sh and nothing else)
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+        run: |
+          set -eu
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=20 "$DEPLOY_USER@$DEPLOY_HOST" artex-image < artex.env
+      - name: Smoke test from outside
+        env:
+          DEPLOY_DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
+        run: scripts/smoke.sh --domain "$DEPLOY_DOMAIN"
+      - name: Remove the deploy key
+        if: always()
+        run: rm -f "$HOME/.ssh/deploy_key" "$HOME/.ssh/known_hosts"

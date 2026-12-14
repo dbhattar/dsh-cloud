@@ -7,8 +7,9 @@
 #   ssh dsh@server deploy < images.env      deploy the release named by the five lines of images.env
 #   ssh dsh@server rollback                 put the previous release back
 #   ssh dsh@server status                   which release runs, the previous one, service health, the last log lines
+#   ssh dsh@server artex-image < artex.env  put the ARTEX sandbox image (one line, ARTEX_SANDBOX_IMAGE=<prefix>-sandbox-artex@sha256:...) in place
 # Called by hand on the server, in the checkout:
-#   scripts/vps/deploy.sh deploy < images.env | rollback | status | --help
+#   scripts/vps/deploy.sh deploy < images.env | rollback | status | artex-image < artex.env | --help
 #
 # What `deploy` does, in order, and what it refuses:
 #   1. takes a lock (one deploy at a time) and checks .env (mode 600, DOMAIN set, DSH_IMAGE_PREFIX set, gVisor registered, the runtime not weakened);
@@ -20,6 +21,11 @@
 #   5. `docker compose pull`, `up -d --no-build`, waits for the services to be healthy, then asks the gateway for /gw/healthz through Caddy over
 #      HTTPS (a valid certificate, no -k);
 #   6. if any of 5 fails, puts the previous digests back and starts them again (exit 4); with no previous release it says so (exit 5).
+# `artex-image` is a release of its own (the 9 GB ARTEX sandbox image is not one of the five, so an ordinary release never carries it): it checks the one
+# line the same way (<DSH_IMAGE_PREFIX>-sandbox-artex@sha256:<64 hex>), pulls the image first and changes nothing if the pull fails, writes
+# ARTEX_SANDBOX_IMAGE into .env (the other lines are kept, mode 600), recreates ONLY the runner so it starts new ARTEX sandboxes from that image (running
+# sandboxes are separate containers and are not touched), waits for health, and on failure puts the previous value back (exit 4). The disk needs about
+# 10 GB free for the pull; the script does not check, so look at `df` first.
 # It never prints .env, never reads it with the shell (single keys are picked out with grep), and never builds an image.
 #
 # Exit codes: 0 deployed, 2 bad call or bad input, 3 refused before anything changed, 4 failed and rolled back, 5 failed and could not roll back.
@@ -44,10 +50,10 @@ die() { code="$1"; shift; printf 'deploy: %s\n' "$*" >&2; exit "$code"; }
 # The verb: what the SSH client asked for (the forced command ignores the rest), or the first argument when run by hand. Exact words only.
 verb="${SSH_ORIGINAL_COMMAND:-${1:-}}"
 case "$verb" in
-  deploy|rollback|status) ;;
+  deploy|rollback|status|artex-image) ;;
   -h|--help|help) usage; exit 0 ;;
   '') usage >&2; exit 2 ;;
-  *) die 2 "unknown command (allowed: deploy, rollback, status)" ;;
+  *) die 2 "unknown command (allowed: deploy, rollback, status, artex-image)" ;;
 esac
 
 # ---- reading .env without sourcing it ----
@@ -161,6 +167,7 @@ preflight() {
 cmd_status() {
   [ -f "$ENV_FILE" ] || die 3 "$ENV_FILE does not exist"
   say "release running (the five lines in .env)"; current_lines | sed 's/^/    /'
+  say "ARTEX sandbox image"; note "$(grep -E '^ARTEX_SANDBOX_IMAGE=' "$ENV_FILE" 2>/dev/null | tail -n 1 || true)"; [ -n "$(envval ARTEX_SANDBOX_IMAGE)" ] || note "none set (ARTEX sandboxes start from the default local tag)"
   say "previous release"; if [ -f "$STATE/previous.env" ]; then sed 's/^/    /' "$STATE/previous.env"; else note "none"; fi
   say "services"; for s in $SERVICES; do note "$s: $(service_state "$s")"; done
   say "last log lines"; if [ -f "$STATE/log" ]; then tail -n 5 "$STATE/log" | sed 's/^/    /'; else note "none"; fi
@@ -239,7 +246,44 @@ cmd_rollback() {
   die 5 "the previous release did not come up; the release that was running before is back in .env: check docker compose ps and logs"
 }
 
+# ---- the ARTEX sandbox image: its own release ----
+# set_artex FILE|"": .env without any ARTEX_SANDBOX_IMAGE line, then the line in FILE (when given). Atomic, mode 600, nothing printed.
+set_artex() {
+  new="$ENV_FILE.new.$$"
+  ( umask 077; grep -Ev '^[[:space:]]*ARTEX_SANDBOX_IMAGE=' "$ENV_FILE" > "$new" || true; [ -z "$1" ] || cat "$1" >> "$new" )
+  chmod 600 "$new"; mv "$new" "$ENV_FILE"
+}
+start_runner() { compose up -d --no-build --no-deps sandbox-runner >/dev/null && wait_healthy && smoke_local; }
+cmd_artex_image() {
+  acquire_lock; preflight
+  say "checking the ARTEX image line"
+  input="$STATE/artex-input.$$"; ( umask 077; head -c 1024 > "$input" )
+  trap 'rm -f "$input"; rm -rf "$STATE/lock"' EXIT
+  grep -Ev '^[[:space:]]*$' "$input" > "$input.clean" || true; mv "$input.clean" "$input"
+  want="$PREFIX-sandbox-artex"
+  [ "$(grep -c . "$input")" = 1 ] && grep -Eq "^ARTEX_SANDBOX_IMAGE=$want@sha256:[0-9a-f]{64}\$" "$input" || die 2 "the input must be exactly one line, ARTEX_SANDBOX_IMAGE=$want@sha256:<64 hex digits>"
+  ref="$(sed -n 's/^ARTEX_SANDBOX_IMAGE=//p' "$input")"
+  note "$ref"
+  ( umask 077; grep -E '^ARTEX_SANDBOX_IMAGE=' "$ENV_FILE" 2>/dev/null | tail -n 1 > "$STATE/artex-before.env" || true )
+  if cmp -s "$input" "$STATE/artex-before.env" 2>/dev/null; then note "this is already the image in .env; the runner is brought up to date anyway"; fi
+  say "pulling it (nothing changes if this fails)"
+  docker pull "$ref" >/dev/null || die 3 "could not pull $ref (nothing was changed)"
+  say "writing it into .env and recreating the runner"
+  set_artex "$input"
+  if start_runner; then
+    mkdir -p "$STATE"; ( umask 077; [ ! -s "$STATE/artex-before.env" ] || cp "$STATE/artex-before.env" "$STATE/artex-previous.env"; cp "$input" "$STATE/artex-current.env" )
+    printf '%s artex-image %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "${ref##*@sha256:}" | cut -c1-12)" >> "$STATE/log"
+    say "done"; note "new ARTEX sandboxes start from this image; running sandboxes keep what they started from until they are restarted"
+    exit 0
+  fi
+  say "the runner did not come up with it; putting the previous value back"
+  if [ -s "$STATE/artex-before.env" ]; then set_artex "$STATE/artex-before.env"; else set_artex ""; fi
+  if start_runner; then die 4 "the runner failed with the new image; the previous setting is back and healthy"; fi
+  die 5 "the runner failed with the new image and did not come up with the previous setting either: check docker compose ps and logs"
+}
+
 case "$verb" in
+  artex-image) cmd_artex_image ;;
   deploy) cmd_deploy ;;
   rollback) cmd_rollback ;;
   status) cmd_status ;;

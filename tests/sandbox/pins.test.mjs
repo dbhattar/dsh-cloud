@@ -103,6 +103,39 @@ test('the deploy job: approval through the production environment, main only, le
   for (const line of y.split('\n').filter((l) => /^\s+run: [^|]/.test(l))) assert.doesNotMatch(line, /\$\{\{/, `an expression inside a one-line run: ${line.trim()}`);
 });
 
+test('the ARTEX image workflow: manual only, actions pinned by commit, nothing from a pull request, the same approval and key rules as the images workflow, one digest line checked before it leaves the runner', () => {
+  const y = read('.github/workflows/artex-image.yml');
+  for (const m of y.matchAll(/uses: (\S+)/g)) assert.match(m[1], /@[0-9a-f]{40}$/, `action not pinned by commit: ${m[1]}`);
+  assert.match(y, /^on:\n  workflow_dispatch:/m);
+  assert.doesNotMatch(y, /pull_request|workflow_run|\n  push:|schedule:/, 'only a person starting it can build or deploy it');
+  assert.doesNotMatch(y, /:latest/);
+  assert.doesNotMatch(y, /HARNESS_REPO_TOKEN/, 'the ARTEX build needs no harness and no harness token');
+  assert.match(y, /persist-credentials: false/);
+  assert.match(y, /scripts\/publish-images\.sh --artex --registry/);
+  const at = y.indexOf('\n  deploy:');
+  const build = y.slice(y.indexOf('\njobs:'), at), deploy = y.slice(at);
+  for (const j of [build, deploy]) assert.match(j, /timeout-minutes:/);
+  assert.match(y, /^permissions:\n  contents: read\n/m);
+  assert.match(build, /publish:[\s\S]*permissions:\n\s+contents: read\n\s+packages: write/);
+  assert.doesNotMatch(deploy, /packages: write|contents: write|id-token/);
+  assert.ok(!build.includes('DEPLOY_'), 'the build job never sees a deploy secret or variable');
+  assert.ok(!deploy.includes('github.token'), 'the deploy job holds no registry login');
+  assert.match(deploy, /needs: publish/);
+  assert.match(deploy, /if: inputs\.deploy/);
+  assert.match(deploy, /environment: production/);
+  assert.match(deploy, /concurrency:\n\s+group: deploy-production\n\s+cancel-in-progress: false/, 'it shares the lock with the other deploy: never two at once');
+  assert.match(deploy, /git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/);
+  assert.match(deploy, /StrictHostKeyChecking=yes/);
+  assert.match(deploy, /BatchMode=yes/);
+  assert.doesNotMatch(y, /StrictHostKeyChecking=(no|accept-new)|UserKnownHostsFile=\/dev\/null|ssh-keyscan/);
+  assert.match(deploy, /artex-image < artex\.env/);
+  assert.match(deploy, /artex\.env must hold exactly one line/);
+  assert.match(deploy, /ARTEX_SANDBOX_IMAGE=\$\{repo\}-sandbox-artex@sha256:\[0-9a-f\]\{64\}/);
+  assert.match(deploy, /if: always\(\)\n\s+run: rm -f "\$HOME\/\.ssh\/deploy_key"/);
+  for (const block of y.matchAll(/^( +)run: \|\n((?:\1 .*\n|\s*\n)+)/gm)) assert.doesNotMatch(block[2], /\$\{\{/, `an expression inside a run block:\n${block[2].slice(0, 160)}`);
+  for (const line of y.split('\n').filter((l) => /^\s+run: [^|]/.test(l))) assert.doesNotMatch(line, /\$\{\{/, `an expression inside a one-line run: ${line.trim()}`);
+});
+
 test('compose takes the five images from the environment (registry digests on a server) and defaults to the local names', () => {
   const yml = read('infra/docker-compose.gateway.yml');
   for (const v of ['GATEWAY_IMAGE', 'RUNNER_IMAGE', 'LLM_PROXY_IMAGE', 'EGRESS_PROXY_IMAGE']) assert.match(yml, new RegExp(`image: \\$\\{${v}:-dshcloud-[a-z-]+:latest\\}`), v);

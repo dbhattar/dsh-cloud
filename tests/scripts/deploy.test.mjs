@@ -29,6 +29,7 @@ bad() { [ -n "\${STUB_BAD:-}" ] && grep -qE "$STUB_BAD" "$STUB_ENV"; }
 case "$1" in
   info) [ "\${STUB_DOCKER_DOWN:-}" = 1 ] && exit 1
         case "$*" in *--format*) if [ "\${STUB_NO_RUNSC:-}" = 1 ]; then echo "runc"; else echo "runc runsc"; fi ;; esac; exit 0 ;;
+  pull) [ "\${STUB_ARTEX_PULL_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
   volume) if [ "$2" = inspect ]; then [ "\${STUB_HAS_DATA:-}" = 1 ] && exit 0; exit 1; fi; exit 0 ;;
   compose) case "$*" in
     *" pull") [ "\${STUB_PULL_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
@@ -284,4 +285,109 @@ test('the script never sources .env, never evaluates input, never builds, and ne
   assert.doesNotMatch(src, /docker (compose )?build|--build/);
   assert.doesNotMatch(src, /(^|\s)(-k|--insecure)(\s|$)/);
   assert.doesNotMatch(src, /\bcat\b.*\$ENV_FILE|\bcat "\$ENV_FILE"/, 'never prints .env');
+});
+
+// ---- the ARTEX sandbox image: a release of its own (verb artex-image) ----
+const ARTEX_REF = (digit, prefix = PREFIX) => `${prefix}-sandbox-artex@sha256:${digit.repeat(64)}`;
+const ARTEX_LINE = (digit, prefix = PREFIX) => `ARTEX_SANDBOX_IMAGE=${ARTEX_REF(digit, prefix)}\n`;
+
+test('artex-image: pulls the image first, writes one line into .env, recreates only the runner, and leaves the five release lines and every other line alone', () => {
+  const w = world();
+  const before = w.env();
+  const r = w.run('artex-image', { input: ARTEX_LINE('a') });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(w.env(), before + ARTEX_LINE('a'), 'one line added at the end, nothing else changed');
+  assert.equal(statSync(w.envPath).mode & 0o777, 0o600);
+  const pull = index(w, /^docker pull /), up = index(w, /^docker compose .* up .*sandbox-runner/);
+  assert.ok(pull >= 0 && up > pull, `the image is pulled before the runner is recreated:\n${w.called().join('\n')}`);
+  assert.equal(w.called()[pull], `docker pull ${ARTEX_REF('a')}`);
+  assert.ok(w.called()[up].includes('--no-deps'), 'only the runner is recreated');
+  assert.ok(!w.called().some((c) => /compose .* pull/.test(c)), 'the five services are not pulled');
+  assert.ok(!r.stdout.includes('sk-super-secret') && !r.stderr.includes('sk-super-secret'), 'no secret on the output');
+});
+
+test('artex-image: anything but the one exact line, for this project\'s ARTEX image and by digest, is refused with nothing changed and nothing pulled', () => {
+  const bad = {
+    'empty input': '',
+    'two lines': ARTEX_LINE('a') + ARTEX_LINE('b'),
+    'an extra variable': ARTEX_LINE('a') + 'ALLOW_INSECURE_RUNTIME=true\n',
+    'the five lines instead': NEW,
+    'another variable': `SANDBOX_IMAGE=${PREFIX}-sandbox@sha256:${'a'.repeat(64)}\n`,
+    'a tag instead of a digest': `ARTEX_SANDBOX_IMAGE=${PREFIX}-sandbox-artex:latest\n`,
+    'another registry owner': ARTEX_LINE('a', 'ghcr.io/evil/dsh-cloud'),
+    'another registry': ARTEX_LINE('a', 'docker.io/own/dsh-cloud'),
+    'the harness image\'s repository': `ARTEX_SANDBOX_IMAGE=${PREFIX}-sandbox@sha256:${'a'.repeat(64)}\n`,
+    'upper-case hex': `ARTEX_SANDBOX_IMAGE=${PREFIX}-sandbox-artex@sha256:${'A'.repeat(64)}\n`,
+    'a short digest': `ARTEX_SANDBOX_IMAGE=${PREFIX}-sandbox-artex@sha256:${'a'.repeat(63)}\n`,
+    'a long digest': `ARTEX_SANDBOX_IMAGE=${PREFIX}-sandbox-artex@sha256:${'a'.repeat(65)}\n`,
+    'a command after the digest': ARTEX_LINE('a').replace('\n', ';touch /tmp/pwned\n'),
+    'a command substitution': ARTEX_LINE('a').replace('\n', '$(id)\n'),
+    'a trailing space': ARTEX_LINE('a').replace('\n', ' \n'),
+    'carriage returns': ARTEX_LINE('a').replace('\n', '\r\n'),
+    'a huge input': ARTEX_LINE('a') + 'x'.repeat(10000),
+  };
+  for (const [name, input] of Object.entries(bad)) {
+    const w = world();
+    const before = w.env();
+    const r = w.run('artex-image', { input });
+    assert.equal(r.status, 2, `${name}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /exactly one line/, name);
+    assert.equal(w.env(), before, `${name}: .env untouched`);
+    assert.ok(!w.called().some((c) => /^docker pull|sandbox-runner/.test(c)), `${name}: nothing pulled or started`);
+  }
+});
+
+test('artex-image: the same checks as a deploy come first (no gVisor, a loose .env, no prefix) and change nothing', () => {
+  for (const [name, opts, extraEnv] of [['no runsc', {}, { STUB_NO_RUNSC: '1' }], ['a world-readable .env', { mode: 0o644 }, {}], ['no DSH_IMAGE_PREFIX', { env: BASE_ENV(OLD).replace(/DSH_IMAGE_PREFIX=.*\n/, '') }, {}]]) {
+    const w = world(opts);
+    const before = w.env();
+    const r = w.run('artex-image', { input: ARTEX_LINE('a'), extraEnv });
+    assert.equal(r.status, 3, `${name}: ${r.stderr}`);
+    assert.equal(w.env(), before, name);
+    assert.ok(!w.called().some((c) => /^docker pull/.test(c)), name);
+  }
+});
+
+test('artex-image: a pull that fails changes nothing (.env as it was, the runner not touched)', () => {
+  const w = world({ env: BASE_ENV(OLD) + ARTEX_LINE('b') });
+  const before = w.env();
+  const r = w.run('artex-image', { input: ARTEX_LINE('a'), extraEnv: { STUB_ARTEX_PULL_FAIL: '1' } });
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /could not pull/);
+  assert.equal(w.env(), before);
+  assert.ok(!w.called().some((c) => /sandbox-runner/.test(c)), 'the runner was not recreated');
+});
+
+test('artex-image: a runner that does not come up with the new image gets the previous setting back (exit 4); with none before, the line is removed again', () => {
+  for (const had of [true, false]) {
+    const w = world({ env: BASE_ENV(OLD) + (had ? ARTEX_LINE('b') : '') });
+    const before = w.env();
+    const r = w.run('artex-image', { input: ARTEX_LINE('c'), extraEnv: { STUB_BAD: `ARTEX_SANDBOX_IMAGE=.*${'c'.repeat(64)}` } });
+    assert.equal(r.status, 4, `${had}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /previous setting is back/);
+    assert.equal(w.env(), before, `${had}: .env is exactly what it was`);
+    assert.equal(w.called().filter((c) => /^docker compose .* up .*sandbox-runner/.test(c)).length, 2, 'started with the new image, then again with the old');
+  }
+});
+
+test('artex-image: a new value replaces the old one (one line only); a later full deploy keeps it; status shows it; the log records the digest, not a secret', () => {
+  const w = world({ env: BASE_ENV(OLD) + 'ARTEX_SANDBOX_IMAGE=dsh-artex:latest\n' });
+  assert.equal(w.run('artex-image', { input: ARTEX_LINE('a') }).status, 0);
+  assert.equal(w.env().split('\n').filter((l) => l.startsWith('ARTEX_SANDBOX_IMAGE=')).length, 1);
+  assert.equal(w.run('artex-image', { input: ARTEX_LINE('d') }).status, 0);
+  assert.equal(w.env().split('\n').filter((l) => l.startsWith('ARTEX_SANDBOX_IMAGE=')).join(), ARTEX_LINE('d').trim());
+  assert.equal(readFileSync(join(w.root, '.deploy', 'artex-previous.env'), 'utf8'), ARTEX_LINE('a'), 'the one before is kept');
+  assert.equal(w.run('deploy', { input: NEW }).status, 0);
+  assert.ok(w.env().includes(ARTEX_LINE('d')), 'a release of the five leaves the ARTEX image as it was');
+  const status = w.run('status');
+  assert.match(status.stdout, /ARTEX sandbox image\n\s+ARTEX_SANDBOX_IMAGE=.*-sandbox-artex@sha256:d{64}/);
+  assert.match(readFileSync(join(w.root, '.deploy', 'log'), 'utf8'), /artex-image d{12}\n/);
+});
+
+test('artex-image: asked for over SSH it works, with extra words it is refused as an unknown command', () => {
+  const w = world();
+  assert.equal(w.run('', { sshCommand: 'artex-image', input: ARTEX_LINE('a') }).status, 0);
+  const r = w.run('', { sshCommand: 'artex-image; id', input: ARTEX_LINE('b') });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /unknown command/);
 });
