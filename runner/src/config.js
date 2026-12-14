@@ -36,6 +36,12 @@ export function loadConfig(env = process.env) {
     secret,
     dockerSocket: env.DOCKER_SOCKET || '/var/run/docker.sock',
     sandboxImage: env.SANDBOX_IMAGE || 'dsh-sandbox:latest',
+    // The ARTEX kind of sandbox (sandbox-artex/, docs/research-artex.md): its image and its own limits. Its default memory is double the
+    // harness's: ARTEX and its database measured about 160 MB idle and 660 MB after one browser page, before any real task.
+    artexImage: env.ARTEX_SANDBOX_IMAGE || 'dsh-artex:latest',
+    artexMemoryMb: int('ARTEX_MEMORY_MB', 2048),
+    artexCpus: Number.parseFloat(env.ARTEX_CPUS || '2'),
+    artexPids: int('ARTEX_PIDS', 512),
     // Containers (by `dsh-cloud.role` label) attached to every user network, under their role as DNS name.
     sharedRoles: (env.SHARED_ROLES ?? 'gateway,llm-proxy').split(',').map((r) => r.trim()).filter(Boolean),
     // Filtering forward proxy (a shared service under the same role name). Empty = sandboxes get no web access.

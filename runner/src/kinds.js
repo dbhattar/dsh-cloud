@@ -40,4 +40,20 @@ export const SPEC_KINDS = Object.freeze({
     mounts: Object.freeze({ data: '/data/dsh', ws: '/workspace' }),
     limits: (cfg) => ({ memoryMb: cfg.sandboxMemoryMb, cpus: cfg.sandboxCpus, pids: cfg.sandboxPids, tmpMb: cfg.sandboxTmpMb, nofile: cfg.sandboxNofile }),
   }),
+  // ARTEX (sandbox-artex/): one container with its own database. Its model settings point at the llm-proxy as an OpenAI-compatible endpoint
+  // with this sandbox's token, so it needs no key of its own and is metered like the harness. The proxy's address is private, which ARTEX
+  // refuses to contact for its model list unless it is named (ARTEX_LLM_PRIVATE_ENDPOINTS). Web traffic goes through the egress proxy like
+  // the harness's, so a scan target is unreachable until a per-sandbox allowlist exists (docs/research-artex.md, "Still to do").
+  artex: Object.freeze({
+    image: (cfg) => cfg.artexImage,
+    env: (cfg, { llmToken }) => [
+      ...(llmToken ? [
+        'ARTEX_LLM_PROVIDER=openai', `ARTEX_LLM_BASE_URL=${cfg.llmProxyUrl}/v1`, `OPENAI_API_KEY=${llmToken}`, `ARTEX_LLM_MODEL=${cfg.defaultModel}`,
+        `ARTEX_LLM_PRIVATE_ENDPOINTS=${new URL(cfg.llmProxyUrl).host}`,
+      ] : []),
+      ...proxyEnv(cfg),
+    ],
+    mounts: Object.freeze({ data: '/data/artex', ws: '/app/data' }),
+    limits: (cfg) => ({ memoryMb: cfg.artexMemoryMb, cpus: cfg.artexCpus, pids: cfg.artexPids, tmpMb: cfg.sandboxTmpMb, nofile: cfg.sandboxNofile }),
+  }),
 });

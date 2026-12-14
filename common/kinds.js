@@ -5,7 +5,7 @@
  * What the runner builds for it (image, environment, volumes, limits) is in runner/src/kinds.js. A kind is operator-controlled code and
  * configuration, never something a user supplies, so every kind's container spec is still built by the runner alone.
  *
- * `connect` names how the gateway signs itself in to the sandbox's web UI (gateway/src/sandbox.js, CONNECTORS).
+ * `connect` names how the gateway signs itself in to the sandbox's web UI (gateway/src/sandbox.js, `#connectors`).
  * `port` is the port that UI listens on; the harness kind leaves it out and uses the gateway's `sandboxPort` setting.
  */
 export const DEFAULT_KIND = 'dsh';
@@ -16,6 +16,13 @@ export const KINDS = Object.freeze({
     label: 'Agent workspace',
     description: 'A private workspace where an AI agent runs commands and works with your files.',
     connect: 'harness-token',
+  }),
+  artex: Object.freeze({
+    id: 'artex',
+    label: 'ARTEX',
+    description: 'Autonomous security testing: a planner and real tools, for systems you own or are authorised in writing to test.',
+    connect: 'artex-token',
+    port: 8787,
   }),
 });
 
