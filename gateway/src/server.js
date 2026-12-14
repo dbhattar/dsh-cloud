@@ -78,6 +78,11 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   /** The sandbox this account's browser is routed to (its only one, until it makes more). Everything the browser does goes to it. */
   const activeOf = (user) => store.activeSandboxId(user.id) ?? user.id;
   const SANDBOX_STATUS = { not_found: 404, name_taken: 409, last_sandbox: 409, invalid_name: 400, limit: 409 };
+  /** The kinds this account may create: the harness's own, and each other kind only if the operator enabled it AND granted it to the account. */
+  const kindsFor = (user) => {
+    const allowed = store.allowedKinds(user.id);
+    return cfg.enabledKinds.filter((k) => isKind(k, kinds) && (k === DEFAULT_KIND || allowed.includes(k)));
+  };
   /** The account's sandboxes for the switcher: name, kind, state, how much it stores, and which one is active. */
   async function sandboxView(user) {
     const active = activeOf(user);
@@ -89,8 +94,8 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       active,
       maxSandboxes: cfg.maxSandboxesPerUser || null,
       maxRunning: cfg.maxRunningPerUser || null,
-      // The kinds this person can create (the operator's enabled list; per-account gating comes later).
-      kinds: cfg.enabledKinds.filter((k) => isKind(k, kinds)).map((k) => ({ id: k, label: kinds[k].label, description: kinds[k].description })),
+      // The kinds this person can create: enabled by the operator and granted to the account.
+      kinds: kindsFor(user).map((k) => ({ id: k, label: kinds[k].label, description: kinds[k].description })),
       sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
     };
   }
@@ -473,7 +478,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
           const max = cfg.maxSandboxesPerUser;
           if (max && store.sandboxesOf(user.id).length >= max) throw new SandboxError('limit', `You can have up to ${max} sandboxes. Delete one to make another.`);
           const kind = body.kind === undefined ? DEFAULT_KIND : body.kind; // only a missing kind means the default
-          if (!isKind(kind, kinds) || !cfg.enabledKinds.includes(kind)) throw new SandboxError('invalid_name', 'Unknown sandbox type.'); // only kinds the operator enabled
+          if (!isKind(kind, kinds) || !kindsFor(user).includes(kind)) throw new SandboxError('invalid_name', 'Unknown sandbox type.'); // same answer for a kind that is off and one that does not exist
           const made = store.createSandbox(user.id, { name: body.name, kind });
           audit.record('sandbox.created', { userId: user.id, sandboxId: made.id, kind: made.kind, ip: clientIp(req) });
           if (body.activate === true) store.setActiveSandbox(user.id, made.id);

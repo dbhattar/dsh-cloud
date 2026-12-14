@@ -93,6 +93,7 @@ test('create: the harness kind by default; another kind only when the operator e
 
   const on = await setup({ enabled: ['dsh', 'demo'] });
   try {
+    on.store.setKindAccess('one@example.com', 'demo', true); // enabled by the operator AND granted to the account
     assert.deepEqual((await on.call('GET', '/gw/api/sandboxes')).json.kinds, [
       { id: 'dsh', label: KINDS.dsh.label, description: KINDS.dsh.description },
       { id: 'demo', label: 'Demo', description: 'A second kind, for tests.' },
@@ -146,5 +147,43 @@ test('a sandbox whose kind is not in the registry fails to start with a clear er
     await assert.rejects(g.m.ensure(odd.id), /unknown kind: gone/);
     g.m.kindOf = () => '__proto__';
     await assert.rejects(g.m.ensure(g.uid), /unknown kind: __proto__/);
+  } finally { g.close(); }
+});
+
+test('gating per account (Q7): an enabled kind is offered and created only for accounts it was granted to; revoking stops new ones, keeps existing', async () => {
+  const g = await setup({ enabled: ['dsh', 'demo'] });
+  try {
+    const ids = async () => (await g.call('GET', '/gw/api/sandboxes')).json.kinds.map((k) => k.id);
+    assert.deepEqual(await ids(), ['dsh'], 'enabled but not granted: not offered');
+    const refused = await g.call('POST', '/gw/api/sandboxes', { name: 'No', kind: 'demo' });
+    assert.equal(refused.status, 400);
+    assert.equal(g.store.sandboxesOf(g.uid).length, 1, 'nothing was created');
+    assert.equal(refused.json.error, (await g.call('POST', '/gw/api/sandboxes', { name: 'No', kind: 'nope' })).json.error, 'a kind that is off answers like one that does not exist');
+
+    const r = g.store.setKindAccess('one@example.com', 'demo', true);
+    assert.deepEqual([r.kinds, r.changed], [['demo'], true]);
+    assert.equal(g.store.setKindAccess('one@example.com', 'demo', true).changed, false, 'granting twice changes nothing');
+    assert.deepEqual(await ids(), ['dsh', 'demo']);
+    const made = await g.call('POST', '/gw/api/sandboxes', { name: 'Yes', kind: 'demo' });
+    assert.equal(made.status, 201);
+
+    // another account is not affected by this one's grant
+    const other = g.store.createUser('other@example.com', 'x');
+    assert.deepEqual(g.store.allowedKinds(other), []);
+
+    g.store.setKindAccess('one@example.com', 'demo', false);
+    assert.deepEqual(await ids(), ['dsh']);
+    assert.equal((await g.call('POST', '/gw/api/sandboxes', { name: 'Again', kind: 'demo' })).status, 400);
+    assert.equal(g.store.sandbox(made.json.sandbox).kind, 'demo', 'the sandbox already made is kept');
+    assert.equal(g.store.setKindAccess('nobody@example.com', 'demo', true), null, 'no such account');
+  } finally { g.close(); }
+});
+
+test('a grant alone offers nothing while the operator has the kind off', async () => {
+  const g = await setup({ enabled: ['dsh'] });
+  try {
+    g.store.setKindAccess('one@example.com', 'demo', true);
+    assert.deepEqual((await g.call('GET', '/gw/api/sandboxes')).json.kinds.map((k) => k.id), ['dsh'], 'not enabled: the grant alone offers nothing');
+    assert.equal((await g.call('POST', '/gw/api/sandboxes', { name: 'X', kind: 'demo' })).status, 400);
   } finally { g.close(); }
 });

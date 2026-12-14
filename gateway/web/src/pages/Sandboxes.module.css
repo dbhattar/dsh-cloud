@@ -38,3 +38,7 @@
 .buttons { display: flex; gap: 8px; }
 .buttons button { height: 28px; padding: 0 10px; font-size: 12px; border-radius: var(--dsw-radius-sm); }
 .deleteButton { background: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
+.kinds { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.kind { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 6px 8px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); cursor: pointer; }
+.kind:has(input:checked) { background: var(--dsw-alias-bg-layer-2); border-color: var(--dsw-alias-brand-primary); }
+.kind input { margin: 2px 0 0; }

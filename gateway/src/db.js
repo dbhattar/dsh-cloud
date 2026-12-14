@@ -128,6 +128,7 @@ export class Store {
     if (!columns.includes('suspended_at')) this.db.exec('ALTER TABLE users ADD COLUMN suspended_at INTEGER');
     if (!columns.includes('vol_key')) this.db.exec('ALTER TABLE users ADD COLUMN vol_key TEXT'); // NULL: an account that predates volume keys keeps the old volume names
     if (!columns.includes('mail_notices')) this.db.exec('ALTER TABLE users ADD COLUMN mail_notices INTEGER NOT NULL DEFAULT 1');
+    if (!columns.includes('kinds')) this.db.exec("ALTER TABLE users ADD COLUMN kinds TEXT NOT NULL DEFAULT ''"); // comma-separated kinds besides the harness this account may create (Q7); empty: none
     if (!columns.includes('active_sandbox_id')) this.db.exec('ALTER TABLE users ADD COLUMN active_sandbox_id INTEGER'); // NULL: the account's oldest sandbox
     // Every account that has NO sandbox row gets its original one: same id as the user, same volume key (or none), so nothing is renamed.
     // Safe to run at every start; it also covers accounts created by a release that predates sandboxes (after a rollback and a new deploy).
@@ -405,6 +406,20 @@ export class Store {
     if (!user) return null;
     this.db.prepare('UPDATE users SET is_admin = ? WHERE id = ?').run(isAdmin ? 1 : 0, user.id);
     return { id: user.id, email: user.email, isAdmin: Boolean(isAdmin), changed: (user.is_admin === 1) !== Boolean(isAdmin) };
+  }
+  /** The kinds besides the harness's own that this account may create (the operator grants them; none by default). */
+  allowedKinds(userId) {
+    const row = this.db.prepare('SELECT kinds FROM users WHERE id = ?').get(userId);
+    return (row?.kinds ?? '').split(',').filter(Boolean);
+  }
+  /** Allow or stop allowing one kind for the account with this email; only the command line calls it (scripts/kinds.sh). Null when there is no such account. */
+  setKindAccess(email, kind, on) {
+    const user = this.userByEmail(email);
+    if (!user) return null;
+    const had = this.allowedKinds(user.id);
+    const next = on ? [...new Set([...had, kind])] : had.filter((k) => k !== kind);
+    this.db.prepare('UPDATE users SET kinds = ? WHERE id = ?').run(next.sort().join(','), user.id);
+    return { id: user.id, email: user.email, kinds: next, changed: had.includes(kind) !== Boolean(on) };
   }
   listAdmins() {
     return this.db.prepare('SELECT id, email FROM users WHERE is_admin = 1 ORDER BY id').all();
