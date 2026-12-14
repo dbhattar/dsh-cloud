@@ -1,12 +1,13 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, ErrorNote, inputClass } from '../controls.tsx';
+import type { BrowserState } from '../bridge.ts';
 import styles from './Sandboxes.module.css';
 
 /** One sandbox as /gw/api/sandboxes lists it (gateway/src/server.js, sandboxView). */
 export interface SandboxItem { id: number; name: string; kind: string; original: boolean; active: boolean; state: string; storageBytes: number | null; createdAt: number }
 export interface KindOption { id: string; label: string; description: string }
-export interface SandboxView { active: number; maxSandboxes: number | null; maxRunning: number | null; kinds?: KindOption[]; sandboxes: SandboxItem[] }
+export interface SandboxView { active: number; maxSandboxes: number | null; maxRunning: number | null; kinds?: KindOption[]; browserState?: BrowserState | null; sandboxes: SandboxItem[] }
 
 const NAME_MAX = 60; // the same bound the server enforces (SANDBOX_NAME_MAX)
 const STATE_LABEL: Record<string, string> = { running: 'Running', starting: 'Starting', stopped: 'Stopped', error: 'Needs attention' };
@@ -28,8 +29,9 @@ type Mode = { kind: 'list' } | { kind: 'create' } | { kind: 'rename'; item: Sand
 /**
  * The account bar's sandbox switcher: which sandbox the browser is using, a list to switch between, and create, rename and delete.
  * `onSwitched` runs after the active sandbox changed (the shell then reloads the workspace frame at its start page).
+ * `onBrowserState` is told what the active sandbox's kind needs in the browser (bridge.ts) each time the list is known or changes.
  */
-export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
+export function Sandboxes({ onSwitched, onBrowserState }: { onSwitched: () => void; onBrowserState?: (state: BrowserState | null) => void }) {
   const [view, setView] = useState<SandboxView | null>(null);
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>({ kind: 'list' });
@@ -44,6 +46,10 @@ export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
     const r = await call('GET', '/gw/api/sandboxes');
     if (live.current && r.ok && r.view) setView(r.view);
   }, []);
+  const state = view ? view.browserState ?? null : undefined;
+  const report = useRef(onBrowserState);
+  report.current = onBrowserState;
+  useEffect(() => { if (state !== undefined) report.current?.(state); }, [state ? JSON.stringify(state) : state]);
   useEffect(() => { live.current = true; void load(); return () => { live.current = false; }; }, [load]);
 
   const close = useCallback(() => { setOpen(false); setMode({ kind: 'list' }); setError(null); setText(''); }, []);

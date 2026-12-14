@@ -11,7 +11,7 @@ import { createGateway } from '../../gateway/src/server.js';
 import { KINDS } from '../../common/kinds.js';
 
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' };
-const DEMO = Object.freeze({ id: 'demo', label: 'Demo', description: 'A second kind, for tests.', connect: 'harness-token', port: 0 });
+const DEMO = Object.freeze({ id: 'demo', label: 'Demo', description: 'A second kind, for tests.', connect: 'harness-token', port: 0, browserState: { localStorage: { demo_key: 'v' } } });
 
 test('ENABLED_KINDS: the harness kind is always on, unknown names refuse to start, the default is the harness only', () => {
   assert.deepEqual(loadConfig(base).enabledKinds, ['dsh']);
@@ -185,5 +185,17 @@ test('a grant alone offers nothing while the operator has the kind off', async (
     g.store.setKindAccess('one@example.com', 'demo', true);
     assert.deepEqual((await g.call('GET', '/gw/api/sandboxes')).json.kinds.map((k) => k.id), ['dsh'], 'not enabled: the grant alone offers nothing');
     assert.equal((await g.call('POST', '/gw/api/sandboxes', { name: 'X', kind: 'demo' })).status, 400);
+  } finally { g.close(); }
+});
+
+test('the list names the browser state the ACTIVE sandbox\'s kind needs, and null for a kind that needs none', async () => {
+  const g = await setup({ enabled: ['dsh', 'demo'] });
+  try {
+    g.store.setKindAccess('one@example.com', 'demo', true);
+    assert.equal((await g.call('GET', '/gw/api/sandboxes')).json.browserState, null, 'the harness sandbox is active');
+    const made = await g.call('POST', '/gw/api/sandboxes', { name: 'Other', kind: 'demo', activate: true });
+    assert.deepEqual(made.json.browserState, { localStorage: { demo_key: 'v' } });
+    const back = await g.call('POST', `/gw/api/sandboxes/${g.uid}/activate`);
+    assert.equal(back.json.browserState, null, 'switching back drops it');
   } finally { g.close(); }
 });

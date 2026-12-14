@@ -86,6 +86,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   /** The account's sandboxes for the switcher: name, kind, state, how much it stores, and which one is active. */
   async function sandboxView(user) {
     const active = activeOf(user);
+    const activeKind = store.kindOfSandbox(active) ?? DEFAULT_KIND;
     let bytes = new Map();
     try {
       bytes = await manager.storageBySandbox();
@@ -94,6 +95,8 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       active,
       maxSandboxes: cfg.maxSandboxesPerUser || null,
       maxRunning: cfg.maxRunningPerUser || null,
+      // What the shell must put in the browser's localStorage for the active sandbox's kind (common/kinds.js, browserState); null for most kinds.
+      browserState: (Object.hasOwn(kinds, activeKind) ? kinds[activeKind].browserState : null) ?? null,
       // The kinds this person can create: enabled by the operator and granted to the account.
       kinds: kindsFor(user).map((k) => ({ id: k, label: kinds[k].label, description: kinds[k].description })),
       sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
