@@ -112,3 +112,23 @@ test('create takes a kind (default dsh), refuses an unknown one before creating 
     assert.equal(docker.created.length, 0);
   });
 });
+
+test('the ARTEX kind: its own image, mounts and limits, the llm-proxy as its model, and the same hardening as the harness', () => {
+  const c = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128' });
+  const a = buildSpec(c, 1000005, 'tok', { 'llm-proxy': '10.0.0.2' }, '0123456789abcdef', 'artex');
+  const d = buildSpec(c, 1000005, 'tok', { 'llm-proxy': '10.0.0.2' }, '0123456789abcdef', 'dsh');
+  assert.equal(a.Image, 'dsh-artex:latest');
+  assert.equal(buildSpec(loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, ARTEX_SANDBOX_IMAGE: 'reg.example/artex@sha256:abc' }), 1, undefined, {}, '', 'artex').Image, 'reg.example/artex@sha256:abc');
+  assert.deepEqual(a.HostConfig.Binds, ['dsh-data-1000005-0123456789abcdef:/data/artex', 'dsh-ws-1000005-0123456789abcdef:/app/data']);
+  assert.equal(a.Labels['dsh-cloud.kind'], 'artex');
+  for (const e of ['ARTEX_LLM_PROVIDER=openai', 'ARTEX_LLM_BASE_URL=http://llm-proxy:8081/v1', 'OPENAI_API_KEY=tok', 'ARTEX_LLM_MODEL=openrouter/free', 'ARTEX_LLM_PRIVATE_ENDPOINTS=llm-proxy:8081', 'HTTP_PROXY=http://egress-proxy:3128']) assert.ok(a.Env.includes(e), e);
+  assert.ok(a.Env.some((e) => e.startsWith('NO_PROXY=') && e.includes('llm-proxy')), 'model traffic does not detour through the egress proxy');
+  assert.equal(a.HostConfig.Memory, 2048 * 1024 * 1024, 'its own, larger default');
+  assert.equal(a.HostConfig.NanoCpus, 2e9);
+  assert.equal(a.HostConfig.PidsLimit, 512);
+  assert.equal(buildSpec(loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, ARTEX_MEMORY_MB: '3072', ARTEX_CPUS: '1.5', ARTEX_PIDS: '300' }), 1, undefined, {}, '', 'artex').HostConfig.Memory, 3072 * 1024 * 1024);
+  for (const f of ['ReadonlyRootfs', 'CapDrop', 'SecurityOpt', 'RestartPolicy', 'LogConfig', 'NetworkMode', 'ExtraHosts', 'Runtime', 'Tmpfs', 'Ulimits']) assert.deepEqual(a.HostConfig[f], d.HostConfig[f], f);
+  const noToken = buildSpec(c, 1, undefined, {}, '', 'artex');
+  assert.equal(noToken.Env.some((e) => /OPENAI_API_KEY|ARTEX_LLM/.test(e)), false, 'no model settings without a proxy token');
+  assert.deepEqual(Object.keys(KINDS).sort(), Object.keys(SPEC_KINDS).sort());
+});

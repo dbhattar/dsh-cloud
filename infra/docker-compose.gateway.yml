@@ -142,6 +142,12 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-https://localhost/} # the address people use, with https and a trailing slash; must match DOMAIN
       RUNNER_SECRET: ${RUNNER_SECRET:?set RUNNER_SECRET in .env (see .env.example)}
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-dsh-sandbox:latest}
+      # The ARTEX kind of sandbox (sandbox-artex/; off unless ENABLED_KINDS on the gateway lists artex). The image is about 9 GB and is not built by
+      # this compose file: scripts/artex-smoke.sh builds it. Its own memory, CPUs and process limit are separate from the harness's.
+      ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-dsh-artex:latest}
+      ARTEX_MEMORY_MB: ${ARTEX_MEMORY_MB:-2048}
+      ARTEX_CPUS: ${ARTEX_CPUS:-2}
+      ARTEX_PIDS: ${ARTEX_PIDS:-512}
       # OCI runtime for user sandboxes: gVisor (runsc). The runner REFUSES TO START with runc or an empty value unless
       # ALLOW_INSECURE_RUNTIME=true, because under runc a sandbox shares the host kernel (docs/security-review.md, SEC-05).
       SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runsc}

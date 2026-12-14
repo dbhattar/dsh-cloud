@@ -8,9 +8,22 @@ function limitFraming(h) {
   if (!h['x-frame-options']) h['x-frame-options'] = 'SAMEORIGIN';
 }
 
+/**
+ * What the sandbox is sent in place of the browser's own credentials: the sandbox's cookie, and any headers its sign-in needs. When the
+ * sign-in has an Authorization header the browser's is dropped, so the page cannot choose which session the request carries.
+ */
+function upstreamHeaders(req, sb) {
+  const headers = { ...req.headers, cookie: sb.cookie };
+  if (sb.headers) {
+    delete headers.authorization;
+    Object.assign(headers, sb.headers);
+  }
+  return headers;
+}
+
 /** Proxy one HTTP request to the user's sandbox, swapping in the sandbox auth cookie. */
 export function proxyHttp(req, res, sb, onError) {
-  const headers = { ...req.headers, cookie: sb.cookie };
+  const headers = upstreamHeaders(req, sb);
   const up = http.request(
     { host: sb.host, port: sb.port, method: req.method, path: req.url, headers },
     (ures) => {
@@ -32,7 +45,7 @@ export function proxyHttp(req, res, sb, onError) {
 
 /** Proxy a WebSocket upgrade. Calls onClose once when the tunnel ends. */
 export function proxyUpgrade(req, socket, head, sb, { onOpen, onClose, onError }) {
-  const headers = { ...req.headers, cookie: sb.cookie };
+  const headers = upstreamHeaders(req, sb);
   const up = http.request({ host: sb.host, port: sb.port, method: req.method, path: req.url, headers });
   let opened = false;
   up.on('upgrade', (ures, usock, uhead) => {

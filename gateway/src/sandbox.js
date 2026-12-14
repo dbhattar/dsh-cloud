@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { createHmac } from 'node:crypto';
 import { DEFAULT_KIND, KINDS } from '../../common/kinds.js';
 import { SandboxProblem, classifyFailure, crashNotice, noticeFor, problemFor, shapeUsage, usageProblem, usageWarnings } from './states.js';
 
@@ -22,6 +23,9 @@ const DISK_HOT_SECONDS = 30; // check this often while someone is within 20% of 
  * has the user's own id, so the single-sandbox world is the special case where the two are equal. The user is `ownerOf(id)`. Limits
  * that belong to the person (storage, the running cap, model tokens) are counted over `sandboxIdsOf(owner)`.
  */
+/** A connect failure that ends the start at once instead of being retried until the timeout. */
+const refused = (message) => Object.assign(new Error(message), { final: true });
+
 export class SandboxManager {
   constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '', kindOf = () => DEFAULT_KIND, kinds = KINDS, ownerOf = (id) => id, sandboxIdsOf = (userId) => [userId] }) {
     this.kindOf = kindOf; // sandbox id -> its kind ('dsh' unless it was created as another kind)
@@ -97,6 +101,8 @@ export class SandboxManager {
   async ready(userId) {
     const entry = this.cache.get(userId);
     if (!entry) return null;
+    // A sign-in that expires (ARTEX's token lasts 7 days) is renewed before it does, by starting the connect step again.
+    if (entry.expiresAt && Date.now() >= entry.expiresAt) { this.cache.delete(userId); return null; }
     if (Date.now() - entry.checkedAt < 3000) return entry;
     const info = await this.runner.info(userId);
     if (info?.running && info.startedAt === entry.startedAt) {
@@ -318,9 +324,10 @@ export class SandboxManager {
       const cur = await this.runner.info(userId);
       if (!cur?.running) throw new Error('sandbox container exited during startup');
       try {
-        const cookie = await connect(userId, name, port);
-        if (cookie !== null) return { cookie, startedAt, checkedAt: Date.now(), host: name, port };
+        const conn = await connect(userId, name, port);
+        if (conn !== null) return { ...conn, startedAt, checkedAt: Date.now(), host: name, port };
       } catch (e) {
+        if (e.final) throw e; // a definite refusal (wrong password, setup refused): retrying cannot help and, for ARTEX, counts against its login limit
         lastErr = e.message;
       }
       await sleep(500);
@@ -335,8 +342,10 @@ export class SandboxManager {
   }
 
   /**
-   * How the gateway signs in to a sandbox once it is up, by the kind's `connect` (common/kinds.js). Each returns the auth cookie as
-   * "name=value", or null when the sandbox is not ready yet (it is called again until the start timeout); a throw is a failed attempt.
+   * How the gateway signs in to a sandbox once it is up, by the kind's `connect` (common/kinds.js). Each returns what the proxy adds to every
+   * request: `cookie` ("name=value", replacing the browser's cookies), optionally `headers` (added after any the browser sent, which are
+   * dropped) and `expiresAt` (when the sign-in must be renewed). It returns null when the sandbox is not ready yet (it is called again
+   * until the start timeout); a throw is a failed attempt. Errors never carry a response body, which may hold a credential.
    */
   #connectors = {
     // The harness prints a one-time sign-in link to its console; the token in it is exchanged for the cookie.
@@ -345,9 +354,63 @@ export class SandboxManager {
       const tokens = [...logs.matchAll(/[?&]token=([A-Za-z0-9_-]+)/g)];
       if (!tokens.length) return null;
       this.setStage(id, 'connect');
-      return this.#exchange(host, tokens.at(-1)[1], port);
+      return { cookie: await this.#exchange(host, tokens.at(-1)[1], port) };
+    },
+    // ARTEX has one account, set up on first run with a one-time token printed in its log. The gateway sets it up with a password only it can
+    // compute (see #artexPassword), signs in with it, and has the proxy send the session token as `Authorization: Bearer` on every request.
+    // The UI's own route guard needs a marker cookie, which is all the sandbox is sent as its cookie (docs/research-artex.md).
+    'artex-token': async (id, host, port) => {
+      const call = (method, path, body) => this.#jsonCall(host, port, method, path, body);
+      const status = await call('GET', '/api/auth/status'); // refused until the panel listens: a failed attempt, tried again
+      if (status.status !== 200) throw new Error(`ARTEX status check returned ${status.status}`);
+      let token;
+      if (!status.json?.initialized) {
+        const logs = await this.runner.logs(id, 200);
+        const m = [...logs.matchAll(/Setup token for the \/setup page: ([0-9a-f]{16,128})/g)].at(-1);
+        if (!m) return null; // the token is printed a moment after the panel starts
+        const r = await call('POST', '/api/auth/init', { password: this.#artexPassword(id), setup_token: m[1] });
+        if (r.status !== 200) throw refused(`ARTEX first-run setup returned ${r.status}`);
+        token = r.json?.token;
+      } else {
+        const r = await call('POST', '/api/auth/login', { username: 'ARTEX', password: this.#artexPassword(id) });
+        if (r.status !== 200) throw refused(`ARTEX sign-in returned ${r.status}`);
+        token = r.json?.token;
+      }
+      if (typeof token !== 'string' || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw refused('ARTEX returned no session token');
+      this.setStage(id, 'connect');
+      return { cookie: 'artex_token=1', headers: { authorization: `Bearer ${token}` }, expiresAt: Date.now() + 6 * 24 * 3600 * 1000 };
     },
   };
+
+  /**
+   * The password of a sandbox's ARTEX account: HMAC-SHA256 of the sandbox id and its volume key under the runner secret, so the gateway can
+   * sign in again after a restart without storing anything, and nobody, including the user and the agent inside the sandbox, ever sees it.
+   * It is domain-separated by its prefix from the other uses of that secret. Rotating RUNNER_SECRET locks the gateway out of existing
+   * ARTEX accounts (the password is on the sandbox's volume); see docs/research-artex.md.
+   */
+  #artexPassword(id) {
+    return createHmac('sha256', this.cfg.runnerSecret).update(`artex-account|${id}|${this.volumeKeyOf(id)}`).digest('hex');
+  }
+
+  /** One JSON request to a sandbox's web port; { status, json } (json is null when the body is not JSON). */
+  #jsonCall(host, port, method, path, body) {
+    return new Promise((resolve, reject) => {
+      const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+      const req = http.request({ host, port, method, path, timeout: 5000, headers: { host: this.cfg.publicHost, ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (c) => { size += c.length; if (size <= 65536) chunks.push(c); });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(Buffer.concat(chunks).toString()); } catch {}
+          resolve({ status: res.statusCode, json });
+        });
+      });
+      req.on('timeout', () => req.destroy(new Error(`${method} ${path} timed out`)));
+      req.on('error', reject);
+      req.end(data);
+    });
+  }
 
   /**
    * The operator's cap on how many of one person's sandboxes run at once (MAX_RUNNING_PER_USER). Starting one while the cap is reached
