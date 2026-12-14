@@ -151,6 +151,7 @@ Fill in as decided; this section is what the next plan is written from.
 | Q4 state, Q5 network (both) | Not answered. The spike fills these in with measured facts | open |
 | Q6 picker | Not a picker alone: a richer user-facing UI, a **dashboard** with the current sandboxes, other stats and possibly billing, and a **sandbox management** area whose Create has the kind selection. Kind is still immutable once created. See "What Q6 changes" below | 2026-12-12 |
 | Q7 access | B: enabled globally by the operator and gated per account; every kind except `dsh` is off per account by default | 2026-12-12 |
+| Q7 built | Per-account grant by `scripts/kinds.sh`, the Create picker and the kind label in the list; see [plan-multi-sandbox.md](plan-multi-sandbox.md). Revoking keeps existing sandboxes. No admin-panel control yet | 2026-12-13 |
 | Q8 limits | B: per-kind memory, CPU and storage; one running cap per person across kinds | 2026-12-12 |
 | Q9 count | All kinds count together toward `MAX_SANDBOXES_PER_USER` | 2026-12-12 |
 | Q10 start and failure states | Not answered; the recommendation (reuse the states with kind-specific wording) stands until you say otherwise | open |

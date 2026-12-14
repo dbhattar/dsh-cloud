@@ -3,11 +3,13 @@
 //   node src/cli.js mail test ADDRESS   (sends one message through MAIL_PROVIDER; see scripts/mail-test.sh)
 //   node src/cli.js invite list | invite revoke ID
 //   node src/cli.js admin grant EMAIL | admin revoke EMAIL | admin list   (see scripts/make-admin.sh)
+//   node src/cli.js kinds grant EMAIL KIND | kinds revoke EMAIL KIND | kinds list [EMAIL]   (see scripts/kinds.sh)
 //   node src/cli.js audit [--user ID] [--event NAME|PREFIX.] [--since 24h|7d] [--limit N] [--json]
 import { join } from 'node:path';
 import { parseSpan } from './audit.js';
 import { Audit } from './audit.js';
 import { normalizeEmail } from './auth.js';
+import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 import { loadConfig } from './config.js';
 import { Store } from './db.js';
 import { createMailer } from './mail.js';
@@ -77,6 +79,19 @@ if (area === 'invite' && action === 'create') {
   const admins = store.listAdmins();
   for (const a of admins) console.log(`user ${a.id}  ${a.email}`);
   if (!admins.length) console.log('no admins yet: scripts/make-admin.sh EMAIL');
+} else if (area === 'kinds' && (action === 'grant' || action === 'revoke')) {
+  const [email, kind] = [String(rest[0] ?? '').trim().toLowerCase(), String(rest[1] ?? '')];
+  if (!email || !kind) (console.error('usage: kinds grant|revoke EMAIL KIND'), process.exit(2));
+  if (kind === DEFAULT_KIND || !isKind(kind)) (console.error(`"${kind}" is not a kind that can be granted (known: ${Object.keys(KINDS).filter((k) => k !== DEFAULT_KIND).join(', ')}; the harness is always allowed)`), process.exit(2));
+  const result = store.setKindAccess(email, kind, action === 'grant');
+  if (!result) (console.error(`no account with the email "${email}" (the person has to sign up first)`), process.exit(1));
+  if (result.changed) store.addAudit({ event: `kinds.${action}`, userId: result.id, detail: { kind, via: 'cli' } });
+  console.log(`${result.email} may create: ${['dsh', ...result.kinds].join(', ')}${result.changed ? '' : ' (no change)'}`);
+} else if (area === 'kinds' && action === 'list') {
+  const email = rest[0] ? String(rest[0]).trim().toLowerCase() : null;
+  const rows = store.db.prepare(`SELECT id, email, kinds FROM users WHERE kinds != '' ${email ? 'AND email = ?' : ''} ORDER BY id`).all(...(email ? [email] : []));
+  for (const r of rows) console.log(`user ${r.id}  ${r.email}  ${r.kinds.split(',').join(', ')}`);
+  if (!rows.length) console.log('no account has an extra kind: scripts/kinds.sh grant EMAIL KIND');
 } else if (area === 'audit') {
   const span = flag('--since') ? parseSpan(flag('--since')) : null;
   if (flag('--since') && !span) (console.error('--since must look like 90m, 24h or 7d'), process.exit(2));
@@ -87,6 +102,6 @@ if (area === 'invite' && action === 'create') {
     else console.log(`${new Date(r.ts).toISOString().slice(0, 19).replace('T', ' ')}  ${r.event.padEnd(18)} user=${String(r.userId ?? '-').padEnd(4)} ip=${String(r.ip ?? '-').padEnd(15)} ${Object.keys(r.detail).length ? JSON.stringify(r.detail) : ''}`);
   }
 } else {
-  console.error('usage: cli.js admin grant EMAIL | admin revoke EMAIL | admin list | mail test ADDRESS | invite create [count] [--note TEXT] [--days N] [--link] [--email ADDRESS] | invite list | invite revoke ID | audit [--user ID] [--event NAME] [--since 24h] [--limit N] [--json]');
+  console.error('usage: cli.js admin grant EMAIL | admin revoke EMAIL | admin list | kinds grant|revoke EMAIL KIND | kinds list [EMAIL] | mail test ADDRESS | invite create [count] [--note TEXT] [--days N] [--link] [--email ADDRESS] | invite list | invite revoke ID | audit [--user ID] [--event NAME] [--since 24h] [--limit N] [--json]');
   process.exit(2);
 }

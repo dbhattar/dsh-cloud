@@ -5,7 +5,8 @@ import styles from './Sandboxes.module.css';
 
 /** One sandbox as /gw/api/sandboxes lists it (gateway/src/server.js, sandboxView). */
 export interface SandboxItem { id: number; name: string; kind: string; original: boolean; active: boolean; state: string; storageBytes: number | null; createdAt: number }
-export interface SandboxView { active: number; maxSandboxes: number | null; maxRunning: number | null; sandboxes: SandboxItem[] }
+export interface KindOption { id: string; label: string; description: string }
+export interface SandboxView { active: number; maxSandboxes: number | null; maxRunning: number | null; kinds?: KindOption[]; sandboxes: SandboxItem[] }
 
 const NAME_MAX = 60; // the same bound the server enforces (SANDBOX_NAME_MAX)
 const STATE_LABEL: Record<string, string> = { running: 'Running', starting: 'Starting', stopped: 'Stopped', error: 'Needs attention' };
@@ -35,6 +36,7 @@ export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState('');
+  const [kindId, setKindId] = useState('dsh');
   const root = useRef<HTMLDivElement>(null);
   const live = useRef(true);
 
@@ -72,7 +74,7 @@ export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
     if (item.active) { close(); return; }
     void run(() => call('POST', `/gw/api/sandboxes/${item.id}/activate`), () => { close(); onSwitched(); });
   };
-  const create = () => void run(() => call('POST', '/gw/api/sandboxes', { name: text, activate: true }), () => { close(); onSwitched(); });
+  const create = () => void run(() => call('POST', '/gw/api/sandboxes', { name: text, kind: kindId, activate: true }), () => { close(); onSwitched(); });
   const rename = (item: SandboxItem) => void run(() => call('PATCH', `/gw/api/sandboxes/${item.id}`, { name: text }), () => { setMode({ kind: 'list' }); setText(''); });
   const remove = (item: SandboxItem) => void run(() => call('DELETE', `/gw/api/sandboxes/${item.id}`), (v) => {
     setMode({ kind: 'list' });
@@ -80,7 +82,9 @@ export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
     if (item.active && v.active !== item.id) { close(); onSwitched(); } // the one in use is gone: the gateway moved us to another
   });
 
-  const startMode = (m: Mode, initial = '') => { setMode(m); setText(initial); setError(null); };
+  const startMode = (m: Mode, initial = '') => { setMode(m); setText(initial); setError(null); setKindId('dsh'); };
+  const kinds = view.kinds ?? [];
+  const kindLabel = (id: string) => kinds.find((k) => k.id === id)?.label ?? id; // a kind no longer on offer still shows its id
   const nameOk = text.trim().length > 0 && text.trim().length <= NAME_MAX;
 
   return (
@@ -100,7 +104,7 @@ export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
                     <button type="button" className={styles.pick} disabled={busy} aria-current={s.active ? 'true' : undefined} onClick={() => switchTo(s)}>
                       <span className={clsx(styles.dot, styles[`s_${s.state}`])} aria-hidden="true" />
                       <span className={styles.name}>{s.name}</span>
-                      <span className={styles.meta}>{s.active ? 'In use · ' : ''}{STATE_LABEL[s.state] ?? s.state}{s.storageBytes !== null ? ` · ${mb(s.storageBytes)}` : ''}</span>
+                      <span className={styles.meta}>{s.kind !== 'dsh' ? `${kindLabel(s.kind)} · ` : ''}{s.active ? 'In use · ' : ''}{STATE_LABEL[s.state] ?? s.state}{s.storageBytes !== null ? ` · ${mb(s.storageBytes)}` : ''}</span>
                     </button>
                     <button type="button" className={styles.small} aria-label={`Rename ${s.name}`} onClick={() => startMode({ kind: 'rename', item: s }, s.name)}>Rename</button>
                     {view.sandboxes.length > 1 && <button type="button" className={clsx(styles.small, styles.danger)} aria-label={`Delete ${s.name}`} onClick={() => startMode({ kind: 'delete', item: s })}>Delete</button>}
@@ -116,6 +120,17 @@ export function Sandboxes({ onSwitched }: { onSwitched: () => void }) {
             <form onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) create(); }} className={styles.form}>
               <label className={styles.label} htmlFor="sbx-name">Name for the new sandbox</label>
               <input id="sbx-name" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus placeholder="For example: Client A" onChange={(e) => setText(e.target.value)} />
+              {kinds.length > 1 && (
+                <fieldset className={styles.kinds}>
+                  <legend className={styles.label}>Type</legend>
+                  {kinds.map((k) => (
+                    <label key={k.id} className={styles.kind}>
+                      <input type="radio" name="sbx-kind" value={k.id} checked={kindId === k.id} onChange={() => setKindId(k.id)} />
+                      <span><strong>{k.label}</strong><br /><span className={styles.fine}>{k.description}</span></span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
               <p className={styles.fine}>It starts empty, with its own files and sessions, and you switch to it now.</p>
               <div className={styles.buttons}>
                 <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Creating…' : 'Create and open'}</Button>
