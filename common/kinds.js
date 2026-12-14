@@ -7,6 +7,8 @@
  *
  * `connect` names how the gateway signs itself in to the sandbox's web UI (gateway/src/sandbox.js, `#connectors`).
  * `port` is the port that UI listens on; the harness kind leaves it out and uses the gateway's `sandboxPort` setting.
+ * `browserState` (optional) is what the shell puts in the browser's `localStorage` before the kind's page runs, because the page refuses to start
+ * without it. It is never a credential: the gateway replaces the page's own credentials on every request it proxies.
  */
 export const DEFAULT_KIND = 'dsh';
 
@@ -23,6 +25,10 @@ export const KINDS = Object.freeze({
     description: 'Autonomous security testing: a planner and real tools, for systems you own or are authorised in writing to test.',
     connect: 'artex-token',
     port: 8787,
+    // ARTEX's page keeps its session in localStorage and asks for the sign-in page without it. The gateway's proxy replaces the Authorization header on every
+    // request (gateway/src/proxy.js), so this is a JWT-shaped placeholder (header {"alg":"none"}, payload {"sub":"ARTEX"}, a fake signature), which the page only
+    // reads for the account name. The real session token stays in the gateway, out of reach of the page's scripts.
+    browserState: Object.freeze({ localStorage: Object.freeze({ artex_token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJBUlRFWCJ9.placeholder-not-a-credential' }) }),
   }),
 });
 

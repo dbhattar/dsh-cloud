@@ -6,7 +6,7 @@ import { Audit } from './audit.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
-import { FEEDBACK_KINDS, WEB_DIST, appShellPage, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
+import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
@@ -86,6 +86,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   /** The account's sandboxes for the switcher: name, kind, state, how much it stores, and which one is active. */
   async function sandboxView(user) {
     const active = activeOf(user);
+    const activeKind = store.kindOfSandbox(active) ?? DEFAULT_KIND;
     let bytes = new Map();
     try {
       bytes = await manager.storageBySandbox();
@@ -94,9 +95,11 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       active,
       maxSandboxes: cfg.maxSandboxesPerUser || null,
       maxRunning: cfg.maxRunningPerUser || null,
+      // What the shell must put in the browser's localStorage for the active sandbox's kind (common/kinds.js, browserState); null for most kinds.
+      browserState: (Object.hasOwn(kinds, activeKind) ? kinds[activeKind].browserState : null) ?? null,
       // The kinds this person can create: enabled by the operator and granted to the account.
       kinds: kindsFor(user).map((k) => ({ id: k, label: kinds[k].label, description: kinds[k].description })),
-      sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
+      sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, kindLabel: Object.hasOwn(kinds, sb.kind) ? kinds[sb.kind].label : sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
     };
   }
 
@@ -373,6 +376,12 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       return send(res, 200, noticePage(on
         ? { title: 'Turned back on', message: 'You will get a message when your workspace finishes working while you are away.' }
         : { title: 'Done', message: 'You will not get these messages any more.', action: { label: 'Turn them back on', href: '/gw/mail/stop', fields: { ...fields, on: '1' } } }));
+    }
+    // All of the account's sandboxes as cards; the page loads them from /gw/api/sandboxes. A page, not an API: it needs the sign-in redirect back here.
+    if (path === '/gw/sandboxes' && req.method === 'GET') {
+      const gridUser = userOf(req);
+      if (!gridUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/sandboxes')}` });
+      return send(res, 200, sandboxesPage({ email: gridUser.email, workspaceName: cfg.workspaceName }), { 'cache-control': 'no-store' });
     }
     if (path === '/gw/feedback') {
       const fbUser = userOf(req);

@@ -34,6 +34,11 @@ export function appShellPage({ email, src, workspaceName = 'Workspace' }) {
   return render('Framewrite Workspace', { page: 'shell', email, src, workspaceName });
 }
 
+/** Authenticated top-level page: every sandbox of the account as a grid of cards (web/src/pages/SandboxGrid.tsx); the data comes from /gw/api/sandboxes. */
+export function sandboxesPage({ email, workspaceName = 'Workspace' }) {
+  return render('Your sandboxes', { page: 'sandboxes', email, workspaceName });
+}
+
 /**
  * Sign-in and sign-up page. `invite` is `{ code, status }` when the page was opened from an invite link or a sign-up failed on
  * the code; `next` is a vetted path to return to after signing in; `email` refills the form after a failure; `mode` picks which

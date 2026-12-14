@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrandWordmark } from '../BrandWordmark.tsx';
+import { syncBrowserState, type BrowserState, type Bridged } from '../bridge.ts';
 import { Button } from '../controls.tsx';
 import { curate } from '../curate.ts';
 import { FEEDBACK_CLOSE } from './Feedback.tsx';
@@ -146,7 +147,19 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
   const [busy, setBusy] = useState<'stop' | 'restart' | null>(null);
   const [frameKey, setFrameKey] = useState(0); // bumping it reloads the workspace frame
   const [frameSrc, setFrameSrc] = useState(src); // where the frame starts; after switching sandbox it is the new one's start page
-  const switched = useCallback(() => { setFrameSrc('/'); setFrameKey((k) => k + 1); setPanel(false); setTimeout(reload, 1500); }, [reload]);
+  // What the active kind's page needs in localStorage (bridge.ts). Written before the frame loads when the list arrives first, and again after every load;
+  // a frame that already ran without it is reloaded once, so it never stays on the page's own sign-in.
+  const wanted = useRef<BrowserState | null>(null);
+  const bridged = useRef<Bridged>({ keys: [] });
+  const frameLoaded = useRef(false);
+  const bridge = useCallback((): boolean => {
+    try { return syncBrowserState(localStorage, wanted.current, bridged.current); } catch { return false; } // storage blocked: the page shows its own sign-in
+  }, []);
+  const onBrowserState = useCallback((state: BrowserState | null) => {
+    wanted.current = state;
+    if (bridge() && frameLoaded.current) setFrameKey((k) => k + 1);
+  }, [bridge]);
+  const switched = useCallback(() => { frameLoaded.current = false; setFrameSrc('/'); setFrameKey((k) => k + 1); setPanel(false); setTimeout(reload, 1500); }, [reload]);
   const banner = bannerOf(limits);
   const post = async (url: string, which: 'stop' | 'restart') => {
     setBusy(which);
@@ -200,7 +213,8 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
     <div className={styles.shell}>
       <header className={styles.bar}>
         <BrandWordmark size={16} />
-        <Sandboxes onSwitched={switched} />
+        <Sandboxes onSwitched={switched} onBrowserState={onBrowserState} />
+        <a className={styles.allLink} href="/gw/sandboxes">All sandboxes</a>
         {isAdmin && <a className={styles.adminLink} href="/gw/admin">Admin</a>}
         {limits && (
           <button type="button" className={clsx(styles.usage, banner && styles[`chip_${banner.severity}`])} aria-expanded={panel} aria-haspopup="dialog" onClick={() => { if (!panel) reload(); setPanel((v) => !v); }}>
@@ -225,7 +239,7 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
         title="Workspace"
         allow="clipboard-read; clipboard-write; fullscreen"
         ref={frameRef}
-        onLoad={(e) => hook(e.currentTarget)}
+        onLoad={(e) => { hook(e.currentTarget); const first = !frameLoaded.current; frameLoaded.current = true; if (first && bridge()) setFrameKey((k) => k + 1); }}
       />
       {feedback !== null && (
         <div className={styles.overlay} onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
