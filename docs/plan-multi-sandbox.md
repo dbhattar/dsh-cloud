@@ -60,6 +60,10 @@ What changed, and the rule behind each:
 
 Decided here: switching is not blocked by a running sandbox, it moves the cap (above); a sandbox cannot be started "in the background" while another is active, because every browser request goes to the active one.
 
+## The all-sandboxes page (first piece of the Q6 dashboard)
+
+`/gw/sandboxes` (`gateway/web/src/pages/SandboxGrid.tsx`, linked from the account bar as "All sandboxes"): every sandbox of the account as a card in a responsive grid, with its name, kind in words (`kindLabel`, sent by the API also for a kind the account may no longer create), state (refreshed every 10 seconds while the tab is visible), storage and creation date, and "In use" on the active one. **Clicking a card makes that sandbox active (`POST /gw/api/sandboxes/:id/activate`) and opens the workspace on it**; the one already in use just opens. Signed out, the page redirects to sign-in and back. It is a first slice: **create, rename and delete are still only in the switcher panel**, and there are no stats or billing (still open in [plan-sandbox-kinds-questions.md](plan-sandbox-kinds-questions.md#what-q6-changes)). Checked in a real browser, including a screenshot: [../tests/ui/sandbox-grid.test.mjs](../tests/ui/sandbox-grid.test.mjs). Not checked: many sandboxes (the grid wraps; paging and search are not built), narrow phone widths, and dark mode.
+
 ## The web UI (part 3)
 
 `gateway/web/src/pages/Sandboxes.tsx`, in the shell's account bar next to the wordmark: a button with the name of the sandbox in use (a dot shows its state) that opens a panel.

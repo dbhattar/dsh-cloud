@@ -214,6 +214,7 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
       <header className={styles.bar}>
         <BrandWordmark size={16} />
         <Sandboxes onSwitched={switched} onBrowserState={onBrowserState} />
+        <a className={styles.allLink} href="/gw/sandboxes">All sandboxes</a>
         {isAdmin && <a className={styles.adminLink} href="/gw/admin">Admin</a>}
         {limits && (
           <button type="button" className={clsx(styles.usage, banner && styles[`chip_${banner.severity}`])} aria-expanded={panel} aria-haspopup="dialog" onClick={() => { if (!panel) reload(); setPanel((v) => !v); }}>

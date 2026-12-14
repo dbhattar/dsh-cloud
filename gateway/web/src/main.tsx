@@ -6,6 +6,7 @@ import { Feedback } from './pages/Feedback.tsx';
 import { Launching } from './pages/Launching.tsx';
 import { Login } from './pages/Login.tsx';
 import { Forgot, Notice, Reset, Waitlist } from './pages/Recovery.tsx';
+import { SandboxGrid } from './pages/SandboxGrid.tsx';
 import { Shell } from './pages/Shell.tsx';
 import './styles/base.css';
 import './styles/design-platform.css';
@@ -34,6 +35,7 @@ function App() {
     case 'feedback': return <Feedback {...boot} />;
     case 'launching': return <Launching {...boot} />;
     case 'shell': return <Shell {...boot} />;
+    case 'sandboxes': return <SandboxGrid {...boot} />;
     case 'admin': return <Admin {...boot} />;
   }
 }

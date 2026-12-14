@@ -8,6 +8,7 @@ export type Boot =
   | { page: 'feedback'; email: string; context: Record<string, string>; kinds: string[]; sent?: boolean; error?: string }
   | { page: 'launching'; stages: string[] }
   | { page: 'admin'; email: string; csrf: string }
+  | { page: 'sandboxes'; email: string; workspaceName?: string }
   | { page: 'shell'; email: string; src: string; workspaceName?: string };
 
 export function readBoot(): Boot {
