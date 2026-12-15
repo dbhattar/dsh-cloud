@@ -97,7 +97,7 @@ test('welcome: shown once to a new user with the real limits, closes with Got it
   try {
     store.createUser('new@example.com', hashPassword('a-long-password-1'));
     const page = await (await browser.newContext({ viewport: { width: 1100, height: 800 } })).newPage();
-    await page.goto(`${base}/gw/login`);
+    await page.goto(`${base}/gw/login?next=%2F`); // straight to the workspace: this test is about its welcome
     await page.getByRole('form', { name: 'Sign in' }).getByLabel('Email').fill('new@example.com');
     await page.getByRole('form', { name: 'Sign in' }).getByLabel('Password').fill('a-long-password-1');
     await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.getByRole('form', { name: 'Sign in' }).getByRole('button', { name: 'Sign in' }).click()]);

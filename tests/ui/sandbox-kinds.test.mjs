@@ -50,12 +50,9 @@ test('the kind picker: only for an account granted another kind; the choice is c
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', (e) => errors.push(String(e)));
-      await page.goto(`${base}/`);
-      await page.getByRole('button', { name: /^Sandboxes, current:/ }).click();
-      const panel = page.getByRole('dialog', { name: 'Your sandboxes' });
-      await panel.waitFor();
-      await panel.getByRole('button', { name: 'New sandbox' }).click();
-      return { page, panel, errors, context };
+      await page.goto(`${base}/gw/sandboxes`);
+      await page.getByRole('button', { name: /^New sandbox/ }).click();
+      return { page, panel: page, errors, context };
     };
     const shot = async (page, name) => { if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` }); };
 
@@ -64,7 +61,7 @@ test('the kind picker: only for an account granted another kind; the choice is c
     assert.equal(await p.panel.getByRole('radio').count(), 0, 'no picker without a grant');
     await p.panel.getByLabel('Name for the new sandbox').fill('Plain one');
     await p.panel.getByRole('button', { name: 'Create and open' }).click();
-    await p.panel.waitFor({ state: 'detached' });
+    await p.page.waitForURL(`${base}/`);
     assert.equal(store.sandboxesOf(plain).find((s) => s.name === 'Plain one').kind, 'dsh');
     assert.deepEqual(p.errors, []);
     await p.context.close();
@@ -78,14 +75,15 @@ test('the kind picker: only for an account granted another kind; the choice is c
     await g.panel.getByLabel('Name for the new sandbox').fill('Second kind');
     await shot(g.page, 'kind-picker');
     await g.panel.getByRole('button', { name: 'Create and open' }).click();
-    await g.panel.waitFor({ state: 'detached' });
+    await g.page.waitForURL(`${base}/`);
     assert.equal(store.sandboxesOf(granted).find((s) => s.name === 'Second kind').kind, 'demo');
-    await g.page.getByRole('button', { name: /^Sandboxes, current:/ }).click();
-    const rows = await g.panel.locator('li').allInnerTexts();
-    assert.match(rows.find((r) => r.includes('Second kind')), /Demo kind ·/, 'the list names the kind');
+    await g.page.goto(`${base}/gw/sandboxes`);
+    await g.page.getByRole('button', { name: 'Open Second kind' }).waitFor();
+    const rows = await g.page.locator('ul > li').allInnerTexts();
+    assert.match(rows.find((r) => r.includes('Second kind')), /Demo kind/, 'the card names the kind');
     assert.doesNotMatch(rows.find((r) => r.includes('Workspace')), /Demo kind/, 'the harness sandbox carries no badge');
     // Cancel and reopen: the choice starts again at the default
-    await g.panel.getByRole('button', { name: 'New sandbox' }).click();
+    await g.panel.getByRole('button', { name: /^New sandbox/ }).click();
     assert.equal(await g.panel.getByRole('radio', { name: /Demo kind/ }).isChecked(), false);
     assert.deepEqual(g.errors, []);
     await g.context.close();

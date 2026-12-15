@@ -59,7 +59,7 @@ test('the sandbox grid: cards for every sandbox, click opens that sandbox in the
 
     // 1. the grid: three cards, each with its name and kind in words; the one in use is marked
     await page.goto(`${base}/gw/sandboxes`);
-    const cards = page.locator('ul > li button');
+    const cards = page.locator('ul > li button[aria-label^="Open "]');
     await cards.first().waitFor();
     assert.equal(await cards.count(), 3);
     const text = await cards.allInnerTexts();
@@ -96,6 +96,20 @@ test('the sandbox grid: cards for every sandbox, click opens that sandbox in the
     const p2 = await out.newPage();
     await p2.goto(`${base}/gw/sandboxes`);
     assert.match(p2.url(), /\/gw\/login\?next=%2Fgw%2Fsandboxes/);
+    // 6. signing in lands on the grid, not in the active sandbox; a page that was asked for still wins
+    const fresh = await browser.newContext({ viewport: { width: 1100, height: 760 } });
+    const p3 = await fresh.newPage();
+    await p3.goto(`${base}/gw/login`);
+    await p3.getByRole('form', { name: 'Sign in' }).getByLabel('Email').fill('grid@example.com');
+    await p3.getByRole('form', { name: 'Sign in' }).getByLabel('Password').fill('a-long-password-1');
+    await Promise.all([p3.waitForURL(`${base}/gw/sandboxes`), p3.getByRole('form', { name: 'Sign in' }).getByRole('button', { name: 'Sign in' }).click()]);
+    await p3.getByRole('button', { name: 'Open Pentest' }).waitFor();
+    await fresh.clearCookies();
+    await p3.goto(`${base}/gw/login?next=%2F`);
+    await p3.getByRole('form', { name: 'Sign in' }).getByLabel('Email').fill('grid@example.com');
+    await p3.getByRole('form', { name: 'Sign in' }).getByLabel('Password').fill('a-long-password-1');
+    await Promise.all([p3.waitForURL(`${base}/`), p3.getByRole('form', { name: 'Sign in' }).getByRole('button', { name: 'Sign in' }).click()]);
+    await fresh.close();
     assert.deepEqual(errors, []);
     await out.close();
     void third;

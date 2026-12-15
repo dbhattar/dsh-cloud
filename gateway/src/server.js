@@ -14,6 +14,8 @@ import { SandboxError } from './db.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
 const COOKIE = 'gw_session';
+/** Where signing in lands when no page was asked for: the all-sandboxes page, not straight into the active sandbox. */
+const SANDBOXES_PAGE = '/gw/sandboxes';
 /** What a sign-up says for each state of an invite code. */
 const INVITE_MESSAGES = {
   missing: 'Enter your invite code.',
@@ -173,7 +175,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
     // Sign-in and sign-up page. /gw/signup?invite=CODE is the link an invite is sent as; ?next=/path is where to go afterwards.
     if ((path === '/gw/login' || path === '/gw/signup') && req.method === 'GET') {
       const next = safeNext(query.get('next'));
-      if (userOf(req)) return send(res, 303, '', { location: next ?? '/' });
+      if (userOf(req)) return send(res, 303, '', { location: next ?? SANDBOXES_PAGE });
       const code = (query.get('invite') ?? '').trim().slice(0, 100);
       let invite = null;
       if (code) {
@@ -229,7 +231,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       loginLimiter.reset(key);
       audit.record('login.ok', { userId: user.id, ip: clientIp(req) });
       const token = store.createSession(user.id, cfg.sessionTtlSeconds);
-      return send(res, 303, '', { location: next ?? '/', 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
+      return send(res, 303, '', { location: next ?? SANDBOXES_PAGE, 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
     }
     if (path === '/gw/signup' && req.method === 'POST') {
       const ip = clientIp(req);
@@ -273,7 +275,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       store.removeFromWaitlist(email);
       audit.record('signup.ok', { userId: id, ip, viaInvite: !cfg.allowSignup });
       const token = store.createSession(id, cfg.sessionTtlSeconds);
-      return send(res, 303, '', { location: next ?? '/', 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
+      return send(res, 303, '', { location: next ?? SANDBOXES_PAGE, 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
     }
     if (path === '/gw/logout' && req.method === 'POST') {
       const t = parseCookies(req.headers.cookie)[COOKIE];
