@@ -1,8 +1,8 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrandWordmark } from '../BrandWordmark.tsx';
-import { Button, ErrorNote } from '../controls.tsx';
-import { STATE_LABEL, mb, type SandboxItem, type SandboxView } from './Sandboxes.tsx';
+import { Button, ErrorNote, inputClass } from '../controls.tsx';
+import { NAME_MAX, STATE_LABEL, call, mb, type SandboxItem, type SandboxView } from './Sandboxes.tsx';
 import styles from './SandboxGrid.module.css';
 
 const REFRESH_MS = 10_000; // states change while people watch (starting, stopped by the idle reaper)
@@ -10,10 +10,18 @@ const date = (t: number) => new Intl.DateTimeFormat('en', { day: 'numeric', mont
 
 /**
  * Every sandbox of the account as a card. Clicking one makes it the active sandbox and opens the workspace on it.
- * Create, rename and delete stay in the switcher's panel in the workspace's account bar for now.
+ * This is also where sandboxes are created, renamed and deleted (the workspace's switcher only switches and links here).
  */
+type Mode = { kind: 'create' } | { kind: 'rename'; id: number } | { kind: 'delete'; id: number };
+
 export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: string; workspaceName?: string | undefined }) {
-  const [items, setItems] = useState<SandboxItem[] | null>(null);
+  const [view, setView] = useState<SandboxView | null>(null);
+  const items = view?.sandboxes ?? null;
+  const [mode, setMode] = useState<Mode | null>(null);
+  const [text, setText] = useState('');
+  const [kindId, setKindId] = useState('dsh');
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState<number | null>(null);
   const live = useRef(true);
@@ -24,7 +32,7 @@ export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: str
       if (r.status === 401) { location.href = `/gw/login?next=${encodeURIComponent('/gw/sandboxes')}`; return; }
       const j = (await r.json().catch(() => null)) as SandboxView | null;
       if (!live.current) return;
-      if (r.ok && j) { setItems(j.sandboxes); setError(null); } else setError('Could not load your sandboxes. Try again.');
+      if (r.ok && j) { setView(j); setError(null); } else setError('Could not load your sandboxes. Try again.');
     } catch {
       if (live.current) setError('Could not reach the server. Try again.');
     }
@@ -58,6 +66,22 @@ export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: str
     location.href = '/';
   };
 
+  const kinds = view?.kinds ?? [];
+  const atLimit = !!view && view.maxSandboxes !== null && view.sandboxes.length >= view.maxSandboxes;
+  const nameOk = text.trim().length > 0 && text.trim().length <= NAME_MAX;
+  const start = (m: Mode | null, initial = '') => { setMode(m); setText(initial); setKindId('dsh'); setFormError(null); };
+  const run = async (fn: () => ReturnType<typeof call>, after: (v: SandboxView) => void) => {
+    setBusy(true);
+    setFormError(null);
+    const r = await fn();
+    setBusy(false);
+    if (!r.ok || !r.view) { setFormError(r.error ?? 'That did not work.'); return; }
+    after(r.view);
+  };
+  const create = () => void run(() => call('POST', '/gw/api/sandboxes', { name: text, kind: kindId, activate: true }), () => { location.href = '/'; });
+  const rename = (item: SandboxItem) => void run(() => call('PATCH', `/gw/api/sandboxes/${item.id}`, { name: text }), (v) => { setView(v); start(null); });
+  const remove = (item: SandboxItem) => void run(() => call('DELETE', `/gw/api/sandboxes/${item.id}`), (v) => { setView(v); start(null); });
+
   return (
     <div className={styles.page}>
       <header className={styles.bar}>
@@ -73,21 +97,80 @@ export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: str
         {items !== null && (
           <ul className={styles.grid}>
             {items.map((s) => (
-              <li key={s.id}>
-                <button type="button" className={clsx(styles.card, s.active && styles.active)} disabled={opening !== null} aria-label={`Open ${s.name}`} aria-current={s.active ? 'true' : undefined} onClick={() => void open(s)}>
-                  <span className={styles.head}>
-                    <span className={styles.name}>{s.name}</span>
-                    {s.active && <span className={styles.inUse}>In use</span>}
-                  </span>
-                  <span className={styles.kind}>{s.kindLabel ?? s.kind}</span>
-                  <span className={styles.state}>
-                    <span className={clsx(styles.dot, styles[`s_${s.state}`])} aria-hidden="true" />
-                    {opening === s.id ? 'Opening…' : STATE_LABEL[s.state] ?? s.state}
-                  </span>
-                  <span className={styles.meta}>{s.storageBytes !== null ? `${mb(s.storageBytes)} stored · ` : ''}Created {date(s.createdAt)}</span>
-                </button>
+              <li key={s.id} className={styles.item}>
+                {mode?.kind === 'rename' && mode.id === s.id ? (
+                  <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) rename(s); }}>
+                    <label className={styles.label} htmlFor="sbx-name">New name</label>
+                    <input id="sbx-name" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus onChange={(e) => setText(e.target.value)} />
+                    <div className={styles.buttons}>
+                      <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Saving…' : 'Save'}</Button>
+                      <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
+                    </div>
+                    {formError && <ErrorNote>{formError}</ErrorNote>}
+                  </form>
+                ) : mode?.kind === 'delete' && mode.id === s.id ? (
+                  <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (text === s.name && !busy) remove(s); }}>
+                    <p className={styles.warn}><strong>Delete “{s.name}”?</strong> Its files, sessions and settings are removed for good. This cannot be undone.</p>
+                    <label className={styles.label} htmlFor="sbx-confirm">Type the name to confirm</label>
+                    <input id="sbx-confirm" className={inputClass} value={text} autoFocus autoComplete="off" onChange={(e) => setText(e.target.value)} />
+                    <div className={styles.buttons}>
+                      <Button type="submit" className={styles.deleteButton} disabled={text !== s.name || busy}>{busy ? 'Deleting…' : 'Delete forever'}</Button>
+                      <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
+                    </div>
+                    {formError && <ErrorNote>{formError}</ErrorNote>}
+                  </form>
+                ) : (
+                  <>
+                    <button type="button" className={clsx(styles.card, s.active && styles.active)} disabled={opening !== null} aria-label={`Open ${s.name}`} aria-current={s.active ? 'true' : undefined} onClick={() => void open(s)}>
+                      <span className={styles.head}>
+                        <span className={styles.name}>{s.name}</span>
+                        {s.active && <span className={styles.inUse}>In use</span>}
+                      </span>
+                      <span className={styles.kind}>{s.kindLabel ?? s.kind}</span>
+                      <span className={styles.state}>
+                        <span className={clsx(styles.dot, styles[`s_${s.state}`])} aria-hidden="true" />
+                        {opening === s.id ? 'Opening…' : STATE_LABEL[s.state] ?? s.state}
+                      </span>
+                      <span className={styles.meta}>{s.storageBytes !== null ? `${mb(s.storageBytes)} stored · ` : ''}Created {date(s.createdAt)}</span>
+                    </button>
+                    <div className={styles.actions}>
+                      <button type="button" className={styles.small} aria-label={`Rename ${s.name}`} disabled={opening !== null} onClick={() => start({ kind: 'rename', id: s.id }, s.name)}>Rename</button>
+                      {items.length > 1 && <button type="button" className={clsx(styles.small, styles.danger)} aria-label={`Delete ${s.name}`} disabled={opening !== null} onClick={() => start({ kind: 'delete', id: s.id })}>Delete</button>}
+                    </div>
+                  </>
+                )}
               </li>
             ))}
+            <li className={styles.item}>
+              {mode?.kind === 'create' ? (
+                <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) create(); }}>
+                  <label className={styles.label} htmlFor="sbx-new">Name for the new sandbox</label>
+                  <input id="sbx-new" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus placeholder="For example: Client A" onChange={(e) => setText(e.target.value)} />
+                  {kinds.length > 1 && (
+                    <fieldset className={styles.kinds}>
+                      <legend className={styles.label}>Type</legend>
+                      {kinds.map((k) => (
+                        <label key={k.id} className={styles.kindChoice}>
+                          <input type="radio" name="sbx-kind" value={k.id} checked={kindId === k.id} onChange={() => setKindId(k.id)} />
+                          <span><strong>{k.label}</strong><br /><span className={styles.fine}>{k.description}</span></span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
+                  <p className={styles.fine}>It starts empty, with its own files and sessions, and opens now.</p>
+                  <div className={styles.buttons}>
+                    <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Creating…' : 'Create and open'}</Button>
+                    <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
+                  </div>
+                  {formError && <ErrorNote>{formError}</ErrorNote>}
+                </form>
+              ) : (
+                <button type="button" className={clsx(styles.card, styles.add)} disabled={atLimit || opening !== null} onClick={() => start({ kind: 'create' })}>
+                  <span className={styles.name}>New sandbox</span>
+                  <span className={styles.meta}>{atLimit ? `You have reached the limit of ${view?.maxSandboxes} sandboxes. Delete one to make another.` : 'Start an empty one'}</span>
+                </button>
+              )}
+            </li>
           </ul>
         )}
       </main>

@@ -30,3 +30,20 @@
 .s_running { background: var(--dsw-alias-state-success-primary, #2e9e5b); }
 .s_starting { background: var(--dsw-alias-state-warn-primary); }
 .s_error { background: var(--dsw-alias-state-error-primary); }
+.item { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.card.add { align-content: center; min-height: 96px; border-style: dashed; }
+.actions { display: flex; gap: 4px; justify-content: flex-end; }
+.small { padding: 2px 6px; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary); background: transparent; border: 0; border-radius: var(--dsw-radius-sm); cursor: pointer; }
+.small:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.small:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.danger:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary); }
+.form { display: grid; gap: 8px; padding: 14px; font-size: 12px; line-height: 18px; background: var(--dsw-alias-bg-layer-2); border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-lg); }
+.label { font-weight: 500; }
+.warn { margin: 0; padding: 8px; background: var(--dsw-alias-bg-base); border-left: 3px solid var(--dsw-alias-state-error-primary); border-radius: var(--dsw-radius-md); }
+.buttons { display: flex; gap: 8px; }
+.buttons button { height: 28px; padding: 0 10px; font-size: 12px; border-radius: var(--dsw-radius-sm); }
+.deleteButton { background: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
+.kinds { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.kindChoice { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; padding: 6px 8px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); cursor: pointer; }
+.kindChoice:has(input:checked) { background: var(--dsw-alias-bg-base); border-color: var(--dsw-alias-brand-primary); }
+.kindChoice input { margin: 2px 0 0; }

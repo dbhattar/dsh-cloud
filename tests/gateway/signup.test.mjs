@@ -133,9 +133,9 @@ test('sign-up with a valid invite creates the account and goes where the user wa
     assert.equal(one.status, 303);
     assert.equal(one.headers.location, '/some/page?x=1');
     const two = await g.call('POST', '/gw/signup', { body: { email: 'b@example.com', password: PASSWORD, invite: g.store.createInvite(), next: '//evil.example' } });
-    assert.equal(two.headers.location, '/');
+    assert.equal(two.headers.location, '/gw/sandboxes');
     const three = await g.call('POST', '/gw/signup', { body: { email: 'c@example.com', password: PASSWORD, invite: g.store.createInvite() } });
-    assert.equal(three.headers.location, '/');
+    assert.equal(three.headers.location, '/gw/sandboxes', 'no page asked for: the all-sandboxes page');
   } finally { g.close(); }
 });
 
@@ -145,7 +145,7 @@ test('sign-in goes back to the page the user wanted; a failure keeps the email a
     await g.call('POST', '/gw/signup', { body: { email: 'u@example.com', password: PASSWORD } });
     const ok = await g.call('POST', '/gw/login', { body: { email: 'u@example.com', password: PASSWORD, next: '/deep/link?a=1' } });
     assert.equal(ok.headers.location, '/deep/link?a=1');
-    assert.equal((await g.call('POST', '/gw/login', { body: { email: 'u@example.com', password: PASSWORD, next: 'https://evil.example/' } })).headers.location, '/');
+    assert.equal((await g.call('POST', '/gw/login', { body: { email: 'u@example.com', password: PASSWORD, next: 'https://evil.example/' } })).headers.location, '/gw/sandboxes');
     const bad = await g.call('POST', '/gw/login', { body: { email: 'u@example.com', password: 'wrong-password-xx', next: '/deep/link' } });
     assert.equal(bad.status, 401);
     const b = g.bootOf(bad);
@@ -174,7 +174,7 @@ test('already signed in: the sign-in and sign-up pages send you on', async () =>
   try {
     const r = await g.call('POST', '/gw/signup', { body: { email: 'u@example.com', password: PASSWORD } });
     const cookie = String(r.headers['set-cookie']).split(';')[0];
-    assert.equal((await g.call('GET', '/gw/login', { headers: { cookie } })).headers.location, '/');
+    assert.equal((await g.call('GET', '/gw/login', { headers: { cookie } })).headers.location, '/gw/sandboxes');
     assert.equal((await g.call('GET', '/gw/signup?invite=x&next=/after', { headers: { cookie } })).headers.location, '/after');
   } finally { g.close(); }
 });

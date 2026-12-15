@@ -75,12 +75,11 @@ test('ARTEX: the page finds its session in localStorage, the server sees the rea
     assert.equal(await stored(), null, 'nothing is written for the harness');
 
     // 2. create an ARTEX sandbox: its page opens signed in, the server saw the real session, the page holds only the placeholder
-    await page.getByRole('button', { name: /^Sandboxes, current:/ }).click();
-    const panel = page.getByRole('dialog', { name: 'Your sandboxes' });
-    await panel.getByRole('button', { name: 'New sandbox' }).click();
-    await panel.getByLabel('Name for the new sandbox').fill('Pentest');
-    await panel.getByRole('radio', { name: /ARTEX/ }).check();
-    await panel.getByRole('button', { name: 'Create and open' }).click();
+    await page.goto(`${base}/gw/sandboxes`);
+    await page.getByRole('button', { name: /^New sandbox/ }).click();
+    await page.getByLabel('Name for the new sandbox').fill('Pentest');
+    await page.getByRole('radio', { name: /ARTEX/ }).check();
+    await page.getByRole('button', { name: 'Create and open' }).click();
     await shown().getByText('ARTEX app').waitFor({ timeout: 15000 });
     assert.deepEqual(seen.at(-1), { auth: `Bearer ${REAL}`, cookie: 'artex_token=1' }, 'the page sent its placeholder; the proxy replaced it with the real session');
     assert.match((await stored()) ?? '', /placeholder-not-a-credential/);
@@ -103,7 +102,7 @@ test('ARTEX: the page finds its session in localStorage, the server sees the rea
 
     // 5. back to the harness sandbox: the placeholder is removed and the harness page shows
     await page.getByRole('button', { name: /^Sandboxes, current:/ }).click();
-    await panel.getByRole('button', { name: /^Workspace/ }).first().click();
+    await page.getByRole('dialog', { name: 'Your sandboxes' }).getByRole('button', { name: /^Workspace/ }).first().click();
     await shown().getByText('Harness page').waitFor({ timeout: 15000 });
     assert.equal(await stored(), null, 'the placeholder is gone when the kind is left');
     assert.deepEqual(errors, []);

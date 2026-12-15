@@ -35,7 +35,7 @@ export async function loadBrowser() {
 /** Sign in as a user in a fresh browser context; returns the page. The base URL is https://localhost with a self-signed certificate. */
 export async function signIn(browser, email, password, base = process.env.BASE_URL || 'https://localhost') {
   const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })).newPage();
-  await page.goto(`${base}/gw/login`);
+  await page.goto(`${base}/gw/login?next=%2F`); // the workspace itself; plain sign-in lands on the all-sandboxes page
   await page.fill('form[action="/gw/login"] input[name=email]', email);
   await page.fill('form[action="/gw/login"] input[name=password]', password);
   await Promise.all([page.waitForURL((u) => !u.pathname.startsWith('/gw/login'), { timeout: 30000 }), page.click('form[action="/gw/login"] button:not([type="button"])')]);

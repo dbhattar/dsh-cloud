@@ -165,6 +165,6 @@ The answer widens part 4 from "add a kind picker" to a **user-facing dashboard**
 - **Dashboard** needs a list of the user's sandboxes with state and storage (the API already returns these) and "other stats". Which stats is not decided; the data that exists today is per-person token usage (`/gw/api/usage`), per-sandbox storage and state.
 - **Billing** does not exist for the workspace. Nothing in the gateway meters money, and the metering that exists is tokens. "Possibly billings" therefore needs its own decision (what is charged, by whom, through what), and is not assumed here.
 
-The first slice of the dashboard is built: an all-sandboxes page with a card grid and click-to-open ([plan-multi-sandbox.md](plan-multi-sandbox.md#the-all-sandboxes-page-first-piece-of-the-q6-dashboard)). Management (create, rename, delete) has not moved into it yet.
+The first slice of the dashboard is built: an all-sandboxes page with a card grid and click-to-open ([plan-multi-sandbox.md](plan-multi-sandbox.md#the-all-sandboxes-page-first-piece-of-the-q6-dashboard)). Management (create with the kind choice, rename, delete) has since moved into it; the account-bar panel now only switches and links to the page.
 
 Questions this raises for a later round: which stats go on the dashboard, whether billing is in or out of the first version, and whether the dashboard replaces the account-bar panel or sits beside it.

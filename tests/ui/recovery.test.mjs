@@ -69,7 +69,7 @@ test('forgot password: ask, read the message, choose a new password, sign in wit
     await signIn.getByRole('button', { name: 'Sign in' }).click();
     await page.getByText('Invalid email or password.').waitFor();
     await page.getByRole('form', { name: 'Sign in' }).getByLabel('Password').fill('brand-new-password-456');
-    await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.getByRole('form', { name: 'Sign in' }).getByRole('button', { name: 'Sign in' }).click()]);
+    await Promise.all([page.waitForURL((u) => u.pathname === '/gw/sandboxes'), page.getByRole('form', { name: 'Sign in' }).getByRole('button', { name: 'Sign in' }).click()]);
     // the link cannot be used again
     await page.goto(link);
     await page.getByText(/already been used/).waitFor();

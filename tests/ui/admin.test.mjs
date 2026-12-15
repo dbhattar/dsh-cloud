@@ -66,7 +66,7 @@ async function start({ runnerDown = false, proxyDown = false } = {}) {
   store.addAudit({ event: 'sandbox.refused', userId: 2, detail: { reason: 'capacity' } });
   const signIn = async (email) => {
     const page = await (await browser.newContext({ viewport: { width: 1100, height: 800 } })).newPage();
-    await page.goto(`${base}/gw/login`);
+    await page.goto(`${base}/gw/login?next=%2F`);
     const form = page.getByRole('form', { name: 'Sign in' });
     await form.getByLabel('Email').fill(email);
     await form.getByLabel('Password').fill(PW);
@@ -287,7 +287,7 @@ test('invites: create two links, sign up through one in a real browser, revoke t
     const form = guest.getByRole('form', { name: 'Create account' });
     await form.getByLabel('Email').fill('newhire@example.com');
     await form.getByLabel('Password').fill(PW);
-    await Promise.all([guest.waitForURL((u) => u.pathname === '/'), form.getByRole('button', { name: 'Create account' }).click()]);
+    await Promise.all([guest.waitForURL((u) => u.pathname === '/gw/sandboxes'), form.getByRole('button', { name: 'Create account' }).click()]);
     await guest.context().close();
     // The list shows it used, by whom, with a link to the account.
     await page.reload();
