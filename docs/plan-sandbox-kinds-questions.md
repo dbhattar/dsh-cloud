@@ -149,6 +149,7 @@ Fill in as decided; this section is what the next plan is written from.
 | Q3 model API (ARTEX) | A: OpenAI-compatible, through the llm-proxy | 2026-12-12 |
 | Q3 model API (OpenClaw) | Not known yet | open |
 | Q4 state, Q5 network (both) | Not answered. The spike fills these in with measured facts | open |
+| Q5 built (ARTEX) | A first, operator-level egress policy: ARTEX sandboxes use their own strict proxy (no scan target until the operator names one), the open proxy is kept off their networks. Per-person targets with ownership checks stay phase 6. See [research-artex.md](research-artex.md) | 2026-12-14 |
 | Q6 picker | Not a picker alone: a richer user-facing UI, a **dashboard** with the current sandboxes, other stats and possibly billing, and a **sandbox management** area whose Create has the kind selection. Kind is still immutable once created. See "What Q6 changes" below | 2026-12-12 |
 | Q7 access | B: enabled globally by the operator and gated per account; every kind except `dsh` is off per account by default | 2026-12-12 |
 | Q7 built | Per-account grant by `scripts/kinds.sh`, the Create picker and the kind label in the list; see [plan-multi-sandbox.md](plan-multi-sandbox.md). Revoking keeps existing sandboxes. No admin-panel control yet | 2026-12-13 |

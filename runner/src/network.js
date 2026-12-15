@@ -1,6 +1,15 @@
 /** Label on user networks, and on the containers that must be attached to every one of them. */
 export const NET_LABEL = 'dsh-cloud.user';
 export const ROLE_LABEL = 'dsh-cloud.role';
+/** Label on the network of a sandbox that is not the default kind: which kind's extra shared services (cfg.kindRoles) it gets. */
+export const NET_KIND_LABEL = 'dsh-cloud.net-kind';
+const DEFAULT_KIND = 'dsh';
+/**
+ * Shared services a kind's network must NOT have, whatever else is configured. An ARTEX sandbox runs autonomous tools that can set any proxy
+ * variable they like, so the open egress proxy must not be reachable from its network at all: its only web access is its own strict proxy
+ * (cfg.kindRoles), or none. Holding this here, not in the sandbox's environment, is what makes it a boundary.
+ */
+export const ROLES_WITHOUT = Object.freeze({ artex: Object.freeze(['egress-proxy']) });
 
 export const networkName = (userId) => `dsh-net-${userId}`;
 
@@ -35,27 +44,38 @@ export class Networks {
   constructor({ docker, cfg, log = console.log }) {
     this.docker = docker;
     this.roles = cfg.sharedRoles;
+    this.kindRoles = cfg.kindRoles ?? {}; // kind id -> roles attached only to that kind's networks, after the shared ones
     this.log = log;
   }
 
+  /** The shared services a sandbox of this kind's network gets: the common ones minus those the kind must not have, then the kind's own (own-property lookups only). */
+  rolesFor(kind) {
+    const without = Object.hasOwn(ROLES_WITHOUT, kind) ? ROLES_WITHOUT[kind] : [];
+    return [...this.roles.filter((r) => !without.includes(r)), ...(Object.hasOwn(this.kindRoles, kind) ? this.kindRoles[kind] : [])];
+  }
+  /** The shared roles that must be absent from a network of this kind. */
+  withoutFor(kind) {
+    return (Object.hasOwn(ROLES_WITHOUT, kind) ? ROLES_WITHOUT[kind] : []).filter((r) => this.roles.includes(r));
+  }
+
   /** Create the user's network if missing and attach the shared services. Returns { role: address } for ExtraHosts. */
-  async ensure(userId) {
+  async ensure(userId, kind = DEFAULT_KIND) {
     const name = networkName(userId);
     let net = await this.docker.inspectNetwork(name);
     if (!net) {
-      await this.docker.createInternalNetwork(name, { [NET_LABEL]: String(userId) });
+      await this.docker.createInternalNetwork(name, { [NET_LABEL]: String(userId), ...(kind === DEFAULT_KIND ? {} : { [NET_KIND_LABEL]: kind }) });
       this.log(`created network ${name}`);
       net = await this.docker.inspectNetwork(name);
     }
-    await this.attachShared(name);
-    return this.addresses(net);
+    await this.attachShared(name, kind);
+    return this.addresses(net, kind);
   }
 
   /** { role: fixed address } for a network; empty if its subnet cannot hold them. */
-  addresses(net) {
+  addresses(net, kind = net?.Labels?.[NET_KIND_LABEL] ?? DEFAULT_KIND) {
     const subnet = subnetOf(net);
     const out = {};
-    this.roles.forEach((role, i) => {
+    this.rolesFor(kind).forEach((role, i) => {
       const ip = pinnedAddress(subnet, i);
       if (ip) out[role] = ip;
     });
@@ -63,11 +83,21 @@ export class Networks {
   }
 
   /** Attach each shared service to the network, with its role as a DNS alias. Skips ones already attached. */
-  async attachShared(name) {
+  async attachShared(name, kind) {
     const net = await this.docker.inspectNetwork(name);
     if (!net) return;
-    const fixed = this.addresses(net);
-    for (const role of this.roles) {
+    kind ??= net.Labels?.[NET_KIND_LABEL] ?? DEFAULT_KIND; // a network made before kinds, or a caller that does not know, is read from its label
+    const fixed = this.addresses(net, kind);
+    // First take away what this kind must not have (an ARTEX network made before this rule has the open egress proxy), which also frees its address.
+    for (const role of this.withoutFor(kind)) {
+      for (const c of await this.docker.list(`${ROLE_LABEL}=${role}`)) {
+        if (net.Containers?.[c.Id]) {
+          await this.docker.disconnect(name, c.Id);
+          this.log(`detached ${role} from ${name}: not available to ${kind} sandboxes`);
+        }
+      }
+    }
+    for (const role of this.rolesFor(kind)) {
       const found = (await this.docker.list(`${ROLE_LABEL}=${role}`)).filter((c) => c.State === 'running');
       if (!found.length) this.log(`no running container with role ${role}; it cannot reach ${name}`);
       for (const c of found) {

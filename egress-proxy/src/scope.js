@@ -40,16 +40,20 @@ export function parseHostList(text, name = 'host list') {
   return entries;
 }
 
-/** A scope over the operator's list and the base list. `active` is false when the operator list is empty (open mode). */
-export function createScope({ allow = [], base = [] } = {}) {
+/**
+ * A scope over the operator's list and the base list. `active` is false when the operator list is empty (open mode), unless `strict` is set:
+ * a strict scope with an empty operator list reaches the base list only, instead of everything. That is the setting for a proxy whose sandboxes
+ * must not reach any target until the operator names one (the ARTEX kind's proxy, docs/research-artex.md).
+ */
+export function createScope({ allow = [], base = [], strict = false } = {}) {
   const exact = new Set();
   const suffixes = [];
   for (const e of [...allow, ...base]) (e.kind === 'suffix' ? suffixes.push(e.value) : exact.add(e.value));
   return {
-    active: allow.length > 0,
+    active: strict || allow.length > 0,
     /** { ok: true } or { ok: false, reason }. */
     check(host) {
-      if (allow.length === 0) return { ok: true };
+      if (allow.length === 0 && !strict) return { ok: true };
       const h = String(host ?? '').toLowerCase().replace(/\.$/, '');
       const no = { ok: false, reason: `not in scope: ${h || '(empty)'} is not on the allowed list` };
       // Anything but plain host-name characters (an IPv6 literal, a stray character) is not in scope; empty labels ("a..b") never match.

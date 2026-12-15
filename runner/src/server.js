@@ -106,7 +106,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       }
       if (llmToken && !cfg.llmProxyUrl) throw new HttpError(400, 'llm proxy is not configured');
       if (await docker.inspect(name)) throw new HttpError(409, 'sandbox already exists');
-      const hosts = await networks.ensure(id);
+      const hosts = await networks.ensure(id, kind);
       await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey, kind, kinds));
       // Trust what the daemon made, not what was asked for: a daemon that quietly substitutes another runtime would leave every
       // sandbox on the host kernel. A mismatch removes the container and refuses.
@@ -137,7 +137,8 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
     }
     if (action === 'start' && method === 'POST') {
       try {
-        await networks.attachShared(networkName(id)); // the gateway or llm-proxy may have been recreated
+        // The gateway or llm-proxy may have been recreated. The container knows its kind even when its network predates the kind label.
+        await networks.attachShared(networkName(id), (await docker.inspect(name))?.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND);
         await docker.start(name);
       } catch (e) {
         // The container is pinned to a network ID that no longer exists (stack brought down and up).

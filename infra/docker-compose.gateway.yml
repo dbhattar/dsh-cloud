@@ -158,6 +158,7 @@ services:
       # Web access for sandboxes only through egress-proxy, which the runner attaches to every user network.
       SHARED_ROLES: gateway,llm-proxy,egress-proxy
       EGRESS_PROXY_URL: http://egress-proxy:3128
+      ARTEX_EGRESS_PROXY_URL: http://egress-proxy-artex:3128 # the only web access an ARTEX sandbox gets; empty = none
       SHOW_HARNESS_SIGN_IN: ${SHOW_HARNESS_SIGN_IN:-false}
       DEFAULT_MODEL: ${DEFAULT_MODEL:-openrouter/free}
       MODEL_DISPLAY_NAME: ${MODEL_DISPLAY_NAME:-} # how the model is named in the picker; empty = a friendly default for the free router
@@ -218,6 +219,31 @@ services:
       EGRESS_ALLOW_HOSTS: ${EGRESS_ALLOW_HOSTS:-}
       EGRESS_BASE_HOSTS: ${EGRESS_BASE_HOSTS:-} # empty = the built-in base list; "none" = no base list
       # Limits per sandbox and per destination host (empty = the defaults in egress-proxy/README.md; 0 = off).
+      RATE_PER_SOURCE: ${EGRESS_RATE_PER_SOURCE:-}
+      RATE_PER_DESTINATION: ${EGRESS_RATE_PER_DESTINATION:-}
+      MAX_CONNECTIONS_PER_SOURCE: ${EGRESS_MAX_CONNECTIONS_PER_SOURCE:-}
+      MAX_CONNECTIONS_PER_DESTINATION: ${EGRESS_MAX_CONNECTIONS_PER_DESTINATION:-}
+      LIMIT_WAIT_SECONDS: ${EGRESS_LIMIT_WAIT_SECONDS:-}
+    expose:
+      - "3128"
+  # The same image, for ARTEX sandboxes only (docs/research-artex.md, "Egress policy"). STRICT scope: with ARTEX_EGRESS_ALLOW_HOSTS empty it reaches the
+  # base list and nothing else, so an ARTEX sandbox cannot scan any target until the operator names one here. The runner attaches it to the networks of
+  # ARTEX sandboxes and to no others, and ARTEX sandboxes use no other proxy. Still refuses private, loopback, link-local and metadata addresses.
+  egress-proxy-artex:
+    restart: unless-stopped
+    <<: *hardening
+    logging: *logging
+    mem_limit: 512m
+    pids_limit: 512
+    image: ${EGRESS_PROXY_IMAGE:-dshcloud-egress-proxy:latest}
+    build: ../egress-proxy
+    labels:
+      dsh-cloud.role: egress-proxy-artex # sandbox-runner attaches it to the networks of ARTEX sandboxes only
+    environment:
+      EGRESS_SCOPE_STRICT: "1"
+      ALLOWED_PORTS: ${ARTEX_EGRESS_ALLOWED_PORTS:-80,443}
+      EGRESS_ALLOW_HOSTS: ${ARTEX_EGRESS_ALLOW_HOSTS:-} # the scan targets ARTEX sandboxes may reach (example.com, *.example.com, an IPv4 address); empty = none
+      EGRESS_BASE_HOSTS: ${ARTEX_EGRESS_BASE_HOSTS:-} # empty = the built-in base list; "none" = no base list
       RATE_PER_SOURCE: ${EGRESS_RATE_PER_SOURCE:-}
       RATE_PER_DESTINATION: ${EGRESS_RATE_PER_DESTINATION:-}
       MAX_CONNECTIONS_PER_SOURCE: ${EGRESS_MAX_CONNECTIONS_PER_SOURCE:-}

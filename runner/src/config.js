@@ -31,6 +31,15 @@ export function loadConfig(env = process.env) {
     throw new Error(`refusing to start: SANDBOX_RUNTIME is ${runtime ? `"${runtime}"` : 'empty'}, which runs sandboxes on the host kernel. Use runsc (gVisor), or set ALLOW_INSECURE_RUNTIME=true for development on a machine with nothing to lose`);
   }
   const int = (k, d) => (env[k] === undefined || env[k] === '' ? d : Number.parseInt(env[k], 10));
+  const artexEgressProxyUrl = (env.ARTEX_EGRESS_PROXY_URL || '').replace(/\/+$/, '');
+  let artexEgressRole = '';
+  if (artexEgressProxyUrl) {
+    let u;
+    try { u = new URL(artexEgressProxyUrl); } catch { throw new Error('ARTEX_EGRESS_PROXY_URL must be a URL such as http://egress-proxy-artex:3128'); }
+    // The host name is the role the runner looks for (label dsh-cloud.role) and the DNS name it gives the proxy on an ARTEX sandbox's network.
+    if (u.protocol !== 'http:' || !/^[a-z][a-z0-9-]{0,62}$/.test(u.hostname)) throw new Error('ARTEX_EGRESS_PROXY_URL must be http:// and a plain service name (for example http://egress-proxy-artex:3128)');
+    artexEgressRole = u.hostname;
+  }
   return {
     port: int('PORT', 8090),
     secret,
@@ -46,6 +55,13 @@ export function loadConfig(env = process.env) {
     sharedRoles: (env.SHARED_ROLES ?? 'gateway,llm-proxy').split(',').map((r) => r.trim()).filter(Boolean),
     // Filtering forward proxy (a shared service under the same role name). Empty = sandboxes get no web access.
     egressProxyUrl: (env.EGRESS_PROXY_URL || '').replace(/\/+$/, ''),
+    // The ARTEX kind's own egress proxy (a second instance of the same service, under its own role name). ARTEX sandboxes use ONLY this one: it is the
+    // strict-scope instance, so a scan target is unreachable until the operator names it (docs/research-artex.md, "Egress policy"). Empty = ARTEX sandboxes
+    // get no web access at all. Its role is attached to the networks of ARTEX sandboxes and to no other.
+    artexEgressProxyUrl,
+    artexEgressRole,
+    // Shared services attached only to the networks of one kind of sandbox, by kind id.
+    kindRoles: artexEgressRole ? { artex: [artexEgressRole] } : {},
     reconcileSeconds: int('RECONCILE_SECONDS', 15),
     publicUrl: url.href,
     trustedHost: url.hostname,

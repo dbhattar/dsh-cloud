@@ -18,7 +18,8 @@ export function loadConfig(env = process.env) {
     maxConnections: int('MAX_CONNECTIONS', 256),
     connectTimeoutMs: int('CONNECT_TIMEOUT_SECONDS', 10) * 1000,
     idleTimeoutMs: int('IDLE_TIMEOUT_SECONDS', 300) * 1000,
-    scope: createScope({ allow, base }),
+    // EGRESS_SCOPE_STRICT=1: with no EGRESS_ALLOW_HOSTS, reach the base list only (not every public host). Off by default, so the main proxy is unchanged.
+    scope: createScope({ allow, base, strict: ['1', 'true'].includes(String(env.EGRESS_SCOPE_STRICT ?? '').toLowerCase()) }),
     // Per sandbox (source address) and per destination host; 0 turns each off. See limits.js for what they can and cannot see.
     limits: {
       perSourceRate: int('RATE_PER_SOURCE', 100), // new connections or plain-HTTP requests per second

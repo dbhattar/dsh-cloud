@@ -106,3 +106,49 @@ test('--show reports the file and the running proxy, and says when they differ',
   assert.match(open.out, /running egress proxy: open/);
   assert.deepEqual(open.calls.filter((c) => c.includes('up -d')), []);
 });
+
+// ---- --artex: the ARTEX sandboxes' own proxy (strict: an empty list means no scan target) ----
+test('--artex --set writes ARTEX_EGRESS_ALLOW_HOSTS only (never the main proxy\'s line), validates the same way, and recreates only the ARTEX proxy', () => {
+  const s = setup({ envFile: [...OTHER, 'EGRESS_ALLOW_HOSTS=main.example.org', ''].join('\n') });
+  const r = s.run('--artex', '--set', ' Target.Example.org, *.lab.example.net ');
+  assert.equal(r.status, 0, r.err);
+  const lines = s.env().split('\n');
+  assert.ok(lines.includes('ARTEX_EGRESS_ALLOW_HOSTS=Target.Example.org,*.lab.example.net'));
+  assert.ok(lines.includes('EGRESS_ALLOW_HOSTS=main.example.org'), 'the main proxy\'s scope is untouched');
+  for (const keep of OTHER.filter(Boolean)) assert.ok(lines.includes(keep), `kept: ${keep}`);
+  assert.ok(r.calls.some((c) => /up -d --no-deps --force-recreate egress-proxy-artex$/.test(c)));
+  assert.ok(!r.calls.some((c) => /force-recreate egress-proxy$/.test(c)), 'the main proxy is not recreated');
+  assert.match(r.out, /the ARTEX egress proxy was recreated/);
+  assert.equal(s.run('--artex', '--set', 'a.example.org').env().split('\n').filter((l) => l.startsWith('ARTEX_EGRESS_ALLOW_HOSTS=')).length, 1, 'a second --set replaces, not adds');
+});
+
+test('--artex refuses the same bad lists, naming the ARTEX setting, and changes nothing', () => {
+  const s = setup();
+  const before = s.env();
+  for (const bad of ['*.com', 'http://example.com', 'example.com:8080', 'localhost', ' , ']) {
+    const r = s.run('--artex', '--set', bad);
+    assert.notEqual(r.status, 0, bad);
+    assert.match(r.err, /ARTEX_EGRESS_ALLOW_HOSTS|no hosts/, bad);
+    assert.equal(s.env(), before, bad);
+  }
+});
+
+test('--artex --clear removes only its own line and says what empty means: no scan target, not any public host', () => {
+  const s = setup({ envFile: 'ARTEX_EGRESS_ALLOW_HOSTS=a.example.org\nEGRESS_ALLOW_HOSTS=main.example.org\nIDLE_SECONDS=1\n' });
+  const r = s.run('--artex', '--clear');
+  assert.equal(r.status, 0, r.err);
+  assert.equal(s.env(), 'EGRESS_ALLOW_HOSTS=main.example.org\nIDLE_SECONDS=1\n');
+  assert.match(r.out, /strict: no scan target, the base list only/);
+  assert.ok(!/open: any public host/.test(r.out));
+});
+
+test('--artex --show reads its own setting and its own running proxy, and says when they differ', () => {
+  const same = setup({ envFile: 'ARTEX_EGRESS_ALLOW_HOSTS=a.example.org\nEGRESS_ALLOW_HOSTS=other.example.org\n', running: 'a.example.org' }).run('--artex', '--show');
+  assert.match(same.out, /env file .*: scoped: a\.example\.org/);
+  assert.match(same.out, /running ARTEX egress proxy: scoped: a\.example\.org/);
+  assert.ok(same.calls.some((c) => /ps -q egress-proxy-artex$/.test(c)), 'it asked for the ARTEX proxy');
+  const empty = setup({ envFile: 'IDLE_SECONDS=1\n', running: '' }).run('--artex', '--show');
+  assert.match(empty.out, /env file .*: strict: no scan target/);
+  assert.match(empty.out, /running ARTEX egress proxy: strict/);
+  assert.match(setup({ envFile: 'ARTEX_EGRESS_ALLOW_HOSTS=b.example.org\n', running: 'a.example.org' }).run('--artex', '--show').out, /note: they differ; run scripts\/egress-scope\.sh --artex --set/);
+});
