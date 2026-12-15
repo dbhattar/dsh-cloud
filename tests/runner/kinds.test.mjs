@@ -114,14 +114,14 @@ test('create takes a kind (default dsh), refuses an unknown one before creating 
 });
 
 test('the ARTEX kind: its own image, mounts and limits, the llm-proxy as its model, and the same hardening as the harness', () => {
-  const c = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128' });
+  const c = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128' });
   const a = buildSpec(c, 1000005, 'tok', { 'llm-proxy': '10.0.0.2' }, '0123456789abcdef', 'artex');
   const d = buildSpec(c, 1000005, 'tok', { 'llm-proxy': '10.0.0.2' }, '0123456789abcdef', 'dsh');
   assert.equal(a.Image, 'dsh-artex:latest');
   assert.equal(buildSpec(loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, ARTEX_SANDBOX_IMAGE: 'reg.example/artex@sha256:abc' }), 1, undefined, {}, '', 'artex').Image, 'reg.example/artex@sha256:abc');
   assert.deepEqual(a.HostConfig.Binds, ['dsh-data-1000005-0123456789abcdef:/data/artex', 'dsh-ws-1000005-0123456789abcdef:/app/data']);
   assert.equal(a.Labels['dsh-cloud.kind'], 'artex');
-  for (const e of ['ARTEX_LLM_PROVIDER=openai', 'ARTEX_LLM_BASE_URL=http://llm-proxy:8081/v1', 'OPENAI_API_KEY=tok', 'ARTEX_LLM_MODEL=openrouter/free', 'ARTEX_LLM_PRIVATE_ENDPOINTS=llm-proxy:8081', 'HTTP_PROXY=http://egress-proxy:3128']) assert.ok(a.Env.includes(e), e);
+  for (const e of ['ARTEX_LLM_PROVIDER=openai', 'ARTEX_LLM_BASE_URL=http://llm-proxy:8081/v1', 'OPENAI_API_KEY=tok', 'ARTEX_LLM_MODEL=openrouter/free', 'ARTEX_LLM_PRIVATE_ENDPOINTS=llm-proxy:8081', 'HTTP_PROXY=http://egress-proxy-artex:3128']) assert.ok(a.Env.includes(e), e);
   assert.ok(a.Env.some((e) => e.startsWith('NO_PROXY=') && e.includes('llm-proxy')), 'model traffic does not detour through the egress proxy');
   assert.equal(a.HostConfig.Memory, 2048 * 1024 * 1024, 'its own, larger default');
   assert.equal(a.HostConfig.NanoCpus, 2e9);
@@ -131,4 +131,33 @@ test('the ARTEX kind: its own image, mounts and limits, the llm-proxy as its mod
   const noToken = buildSpec(c, 1, undefined, {}, '', 'artex');
   assert.equal(noToken.Env.some((e) => /OPENAI_API_KEY|ARTEX_LLM/.test(e)), false, 'no model settings without a proxy token');
   assert.deepEqual(Object.keys(KINDS).sort(), Object.keys(SPEC_KINDS).sort());
+});
+
+// ---- egress for the ARTEX kind (docs/research-artex.md, "Egress policy") ----
+const proxyVars = (spec) => spec.Env.filter((e) => /^(HTTPS?_PROXY|https?_proxy)=/.test(e));
+const base = { PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', SHARED_ROLES: 'gateway,llm-proxy,egress-proxy' };
+
+test('an ARTEX sandbox uses ONLY the ARTEX egress proxy, never the harness\'s; the harness kind is unchanged', () => {
+  const c = loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128/' });
+  const a = buildSpec(c, 1000001, 'tok', {}, '', 'artex');
+  assert.deepEqual(proxyVars(a).sort(), ['HTTPS_PROXY=http://egress-proxy-artex:3128', 'HTTP_PROXY=http://egress-proxy-artex:3128', 'http_proxy=http://egress-proxy-artex:3128', 'https_proxy=http://egress-proxy-artex:3128']);
+  assert.equal(JSON.stringify(a.Env).includes('http://egress-proxy:3128'), false, 'the open proxy is not named anywhere in its environment');
+  const noProxy = a.Env.find((e) => e.startsWith('NO_PROXY=')).slice('NO_PROXY='.length).split(',');
+  assert.deepEqual(noProxy, ['localhost', '127.0.0.1', 'gateway', 'llm-proxy'], 'model traffic stays direct; the proxy itself is not on the list');
+  assert.deepEqual(proxyVars(buildSpec(c, 7, 'tok')).sort(), ['HTTPS_PROXY=http://egress-proxy:3128', 'HTTP_PROXY=http://egress-proxy:3128', 'http_proxy=http://egress-proxy:3128', 'https_proxy=http://egress-proxy:3128']);
+});
+
+test('with no ARTEX egress proxy configured an ARTEX sandbox has no web access at all, even when the harness has one', () => {
+  const a = buildSpec(loadConfig(base), 1000001, 'tok', {}, '', 'artex');
+  assert.deepEqual(proxyVars(a), []);
+  assert.equal(a.Env.some((e) => /NODE_USE_ENV_PROXY|NO_PROXY/.test(e)), false);
+  assert.ok(proxyVars(buildSpec(loadConfig(base), 7, 'tok')).length > 0, 'the harness still has its own');
+});
+
+test('ARTEX_EGRESS_PROXY_URL is checked: plain http and a service name only', () => {
+  for (const bad of ['egress-proxy-artex:3128', 'https://egress-proxy-artex:3128', 'http://10.0.0.5:3128', 'http://Egress.Proxy:3128', 'http://evil.example.com:3128', 'ftp://x:1', 'not a url']) {
+    assert.throws(() => loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: bad }), /ARTEX_EGRESS_PROXY_URL/, bad);
+  }
+  assert.equal(loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128' }).artexEgressRole, 'egress-proxy-artex');
+  assert.deepEqual(loadConfig(base).kindRoles, {});
 });

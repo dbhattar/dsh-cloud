@@ -328,3 +328,50 @@ test('config: the limits default to conservative values, 0 turns one off, and no
     for (const bad of ['-1', '1.5', 'many']) assert.throws(() => loadConfig({ [key]: bad }), new RegExp(key), `${key}=${bad}`);
   }
 });
+
+// ---- strict scope: the ARTEX proxy's default (docs/research-artex.md, "Egress policy") ----
+test('strict scope: with an empty operator list only the base list is reachable (not everything); with a list it behaves as before; off by default', () => {
+  const base = parseHostList('github.com,*.base.example');
+  const strict = createScope({ allow: [], base, strict: true });
+  assert.equal(strict.active, true);
+  for (const h of ['github.com', 'x.base.example']) assert.equal(strict.check(h).ok, true, h);
+  for (const h of ['target.example.org', '203.0.113.7', 'github.com.evil.example', '[::1]', '']) assert.equal(strict.check(h).ok, false, h);
+  assert.match(strict.check('target.example.org').reason, /^not in scope: target\.example\.org is not on the allowed list$/);
+  const named = createScope({ allow: parseHostList('target.example.org'), base, strict: true });
+  assert.equal(named.check('target.example.org').ok, true);
+  assert.equal(named.check('other.example.org').ok, false);
+  assert.equal(createScope({ allow: [], base }).active, false, 'not strict: open, as before');
+  assert.equal(createScope({ allow: [], base }).check('anything.example').ok, true);
+  const none = createScope({ allow: [], base: [], strict: true });
+  assert.equal(none.check('github.com').ok, false, 'strict with no base list reaches nothing');
+});
+
+test('EGRESS_SCOPE_STRICT turns it on only for 1 or true, and the main proxy\'s configuration is unchanged without it', () => {
+  assert.equal(loadConfig({}).scope.active, false);
+  for (const v of ['', '0', 'no', 'false', 'yes', '2']) assert.equal(loadConfig({ EGRESS_SCOPE_STRICT: v }).scope.active, false, JSON.stringify(v));
+  for (const v of ['1', 'true', 'TRUE']) assert.equal(loadConfig({ EGRESS_SCOPE_STRICT: v }).scope.active, true, v);
+  assert.equal(loadConfig({ EGRESS_SCOPE_STRICT: '1' }).scope.check('example.org').ok, false);
+  assert.equal(loadConfig({ EGRESS_SCOPE_STRICT: '1' }).scope.check('github.com').ok, true, 'the default base list stays');
+  assert.equal(loadConfig({ EGRESS_SCOPE_STRICT: '1', EGRESS_BASE_HOSTS: 'none' }).scope.check('github.com').ok, false);
+});
+
+test('a strict proxy with no targets named refuses a target over plain HTTP and CONNECT with the reason, and never contacts it; naming the host lets it through', async () => {
+  const s = await start({ EGRESS_SCOPE_STRICT: '1' });
+  try {
+    const r = await viaProxy(s.proxyPort, `http://target.example.org:${s.targetPort}/`);
+    assert.equal(r.status, 403);
+    assert.match(r.headers['x-egress-reason'], /^not in scope: target\.example\.org is not on the allowed list$/);
+    const c = await connect(s.proxyPort, `target.example.org:${s.echoPort}`);
+    assert.match(c.head, /^HTTP\/1\.1 403 Forbidden/);
+    c.socket.destroy();
+    assert.deepEqual(s.seen, [], 'the target saw nothing');
+  } finally { await s.stop(); }
+  const named = await start({ EGRESS_SCOPE_STRICT: '1', EGRESS_ALLOW_HOSTS: 'target.example.org' });
+  try {
+    const ok = await viaProxy(named.proxyPort, `http://target.example.org:${named.targetPort}/`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body, 'target');
+    const other = await viaProxy(named.proxyPort, `http://other.example.org:${named.targetPort}/`);
+    assert.equal(other.status, 403);
+  } finally { await named.stop(); }
+});

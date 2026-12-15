@@ -4,12 +4,12 @@ import { DEFAULT_KIND } from '../../common/kinds.js';
  * Web access goes through the egress proxy only. NODE_USE_ENV_PROXY makes Node's own fetch/http honour the
  * variables; the internal services are listed in NO_PROXY so model traffic never detours through the proxy.
  */
-export function proxyEnv(cfg) {
-  if (!cfg.egressProxyUrl) return [];
+export function proxyEnv(cfg, proxyUrl = cfg.egressProxyUrl) {
+  if (!proxyUrl) return [];
   const noProxy = ['localhost', '127.0.0.1', ...cfg.sharedRoles.filter((r) => r !== 'egress-proxy')].join(',');
   return [
-    `HTTP_PROXY=${cfg.egressProxyUrl}`, `HTTPS_PROXY=${cfg.egressProxyUrl}`,
-    `http_proxy=${cfg.egressProxyUrl}`, `https_proxy=${cfg.egressProxyUrl}`,
+    `HTTP_PROXY=${proxyUrl}`, `HTTPS_PROXY=${proxyUrl}`,
+    `http_proxy=${proxyUrl}`, `https_proxy=${proxyUrl}`,
     `NO_PROXY=${noProxy}`, `no_proxy=${noProxy}`,
     'NODE_USE_ENV_PROXY=1',
   ];
@@ -42,8 +42,9 @@ export const SPEC_KINDS = Object.freeze({
   }),
   // ARTEX (sandbox-artex/): one container with its own database. Its model settings point at the llm-proxy as an OpenAI-compatible endpoint
   // with this sandbox's token, so it needs no key of its own and is metered like the harness. The proxy's address is private, which ARTEX
-  // refuses to contact for its model list unless it is named (ARTEX_LLM_PRIVATE_ENDPOINTS). Web traffic goes through the egress proxy like
-  // the harness's, so a scan target is unreachable until a per-sandbox allowlist exists (docs/research-artex.md, "Still to do").
+  // refuses to contact for its model list unless it is named (ARTEX_LLM_PRIVATE_ENDPOINTS). Web traffic goes through the ARTEX egress
+  // proxy ONLY, never the harness's: a strict-scope instance that reaches the base list and whatever hosts the operator allowed. With no
+  // ARTEX_EGRESS_PROXY_URL set an ARTEX sandbox has no web access at all (docs/research-artex.md, "Egress policy").
   artex: Object.freeze({
     image: (cfg) => cfg.artexImage,
     env: (cfg, { llmToken }) => [
@@ -51,7 +52,7 @@ export const SPEC_KINDS = Object.freeze({
         'ARTEX_LLM_PROVIDER=openai', `ARTEX_LLM_BASE_URL=${cfg.llmProxyUrl}/v1`, `OPENAI_API_KEY=${llmToken}`, `ARTEX_LLM_MODEL=${cfg.defaultModel}`,
         `ARTEX_LLM_PRIVATE_ENDPOINTS=${new URL(cfg.llmProxyUrl).host}`,
       ] : []),
-      ...proxyEnv(cfg),
+      ...proxyEnv(cfg, cfg.artexEgressProxyUrl),
     ],
     mounts: Object.freeze({ data: '/data/artex', ws: '/app/data' }),
     limits: (cfg) => ({ memoryMb: cfg.artexMemoryMb, cpus: cfg.artexCpus, pids: cfg.artexPids, tmpMb: cfg.sandboxTmpMb, nofile: cfg.sandboxNofile }),

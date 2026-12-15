@@ -40,7 +40,7 @@ STATE="$ROOT/.deploy"
 POLLS="${DEPLOY_POLLS:-60}"
 POLL="${DEPLOY_POLL_SECONDS:-3}"
 VARS="GATEWAY_IMAGE RUNNER_IMAGE LLM_PROXY_IMAGE EGRESS_PROXY_IMAGE SANDBOX_IMAGE"
-SERVICES="gateway sandbox-runner llm-proxy egress-proxy"
+SERVICES="gateway sandbox-runner llm-proxy egress-proxy egress-proxy-artex"
 
 usage() { sed -n '2,/^set -eu/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 say() { printf '==> %s\n' "$*"; }
