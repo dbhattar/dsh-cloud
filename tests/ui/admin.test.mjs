@@ -82,6 +82,7 @@ test('an admin sees the Admin link, opens the panel, sees what admins did, and g
   const g = await start();
   try {
     const page = await g.signIn('boss@example.com');
+    await page.getByRole('button', { name: 'Account menu' }).click({ timeout: 15000 }); // the Admin link is in the account menu
     const link = page.getByRole('link', { name: 'Admin', exact: true });
     await link.waitFor({ timeout: 15000 });
     await Promise.all([page.waitForURL((u) => u.pathname === '/gw/admin'), link.click()]);
@@ -95,6 +96,7 @@ test('an admin sees the Admin link, opens the panel, sees what admins did, and g
     assert.equal(await page.locator('nav[aria-label="Admin sections"] a[aria-current="page"]').innerText(), 'Overview');
     await page.screenshot({ path: process.env.ADMIN_SHOT || '/tmp/admin-panel.png' });
     await Promise.all([page.waitForURL((u) => u.pathname === '/'), page.getByRole('link', { name: 'Back to my workspace' }).click()]);
+    await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('link', { name: 'Admin', exact: true }).waitFor();
     await page.context().close();
   } finally { g.close(); }
@@ -167,6 +169,8 @@ test('an ordinary user sees no Admin link, and the panel address answers "not fo
   try {
     const page = await g.signIn('plain@example.com');
     await page.getByRole('button', { name: /Usage|tokens/ }).waitFor({ timeout: 15000 }); // the bar has loaded, so a missing Admin link means something
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('button', { name: 'Sign out' }).waitFor(); // the menu is open, and it has no Admin link for this person
     assert.equal(await page.getByRole('link', { name: 'Admin', exact: true }).count(), 0);
     const res = await page.goto(`${g.base}/gw/admin`);
     assert.equal(res.status(), 404);

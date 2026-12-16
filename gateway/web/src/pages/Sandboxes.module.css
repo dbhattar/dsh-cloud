@@ -1,6 +1,6 @@
 .root { position: relative; flex: none; }
 .trigger {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 3px 8px; font: inherit; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 5px 10px; font: inherit; font-size: 13px;
   color: var(--dsw-alias-label-primary); background: transparent; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); cursor: pointer;
 }
 .trigger:hover, .trigger[aria-expanded='true'] { background: var(--dsw-alias-interactive-bg-hover); }
@@ -31,3 +31,4 @@
 .manage { display: block; padding: 6px 8px; text-align: center; color: var(--dsw-alias-label-secondary); text-decoration: none; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); }
 .manage:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .manage:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+@media (max-width: 640px) { .root { position: static; } .trigger { max-width: 42vw; } .panel { position: fixed; top: 52px; left: 12px; right: 12px; width: auto; } }

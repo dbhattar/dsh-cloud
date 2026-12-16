@@ -1,0 +1,136 @@
+// Layout, in a real browser: opening a form on the all-sandboxes page must not move anything behind it (it is a dialog, not a card that pushes the others
+// around), the dialog closes with Escape and a click outside and gives focus back, and the workspace bar and its panels fit a phone screen.
+// In-process gateway over a fake runner; skipped without Playwright. SHOT_DIR=<dir> saves screenshots.
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { hashPassword } from '../../gateway/src/auth.js';
+import { loadConfig } from '../../gateway/src/config.js';
+import { Store } from '../../gateway/src/db.js';
+import { SandboxManager } from '../../gateway/src/sandbox.js';
+import { createGateway } from '../../gateway/src/server.js';
+import { loadBrowser } from './browser.mjs';
+
+let browser = null;
+let why = '';
+before(async () => { const b = await loadBrowser(); if (b.available) browser = await b.launch(); else why = b.why; });
+after(async () => { await browser?.close(); });
+
+async function stack() {
+  const port = await new Promise((r) => { const sv = net.createServer().listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => r(p)); }); });
+  const base = `http://127.0.0.1:${port}`;
+  const store = new Store(':memory:');
+  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '6' });
+  const runner = { diskUsage: async () => [], info: async () => null, list: async () => [], remove: async () => {} };
+  const manager = new SandboxManager({ runner, cfg, log: () => {}, volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id) });
+  const app = http.createServer((req, res) => res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>h</title><body><p>Harness</p>'));
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const entry = async (id) => { const e = { host: '127.0.0.1', port: app.address().port, cookie: 'k=v', startedAt: 't', checkedAt: Date.now() }; manager.cache.set(id, e); return e; };
+  manager.ready = entry; manager.ensure = entry;
+  const server = createGateway({ cfg, store, manager, log: () => {} });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  const uid = store.createUser('layout@example.com', hashPassword('a-long-password-1'));
+  store.markWelcomed(uid);
+  for (const n of ['Client A', 'Notes', 'Scratch']) store.createSandbox(uid, { name: n });
+  return { base, store, uid, close: () => { server.closeAllConnections(); server.close(); app.close(); } };
+}
+
+test('opening New sandbox, Rename or Delete is a dialog: no card behind it moves; Escape and a click outside close it and focus returns', async (t) => {
+  if (!browser) return t.skip(why);
+  const g = await stack();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
+    await context.addCookies([{ name: 'gw_session', value: g.store.createSession(g.uid, 600), url: g.base }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    const shot = async (n) => { if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${n}.png` }); };
+    await page.goto(`${g.base}/gw/sandboxes`);
+    const cards = page.locator('ul > li');
+    await cards.nth(3).waitFor();
+    const boxes = async () => (await cards.evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); })));
+    const before = await boxes();
+    assert.equal(before.length, 4);
+
+    const dialog = page.getByRole('dialog');
+    const newButton = page.getByRole('button', { name: 'New sandbox' });
+    await newButton.click();
+    await dialog.waitFor();
+    assert.deepEqual(await boxes(), before, 'the cards did not move when New sandbox opened');
+    assert.equal(await dialog.getByLabel('Name for the new sandbox').evaluate((e) => e === document.activeElement), true, 'the name field has focus');
+    await shot('layout-new');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(await newButton.evaluate((e) => e === document.activeElement), true, 'focus went back to the button that opened it');
+
+    await page.getByRole('button', { name: 'Rename Notes' }).click();
+    await dialog.waitFor();
+    assert.deepEqual(await boxes(), before, 'the cards did not move when Rename opened');
+    await page.mouse.click(5, 5); // outside the dialog
+    await dialog.waitFor({ state: 'detached' });
+
+    await page.getByRole('button', { name: 'Delete Scratch' }).click();
+    await dialog.waitFor();
+    assert.deepEqual(await boxes(), before, 'the cards did not move when Delete opened');
+    assert.equal(await page.getByRole('button', { name: 'Delete forever' }).isDisabled(), true);
+    await shot('layout-delete');
+    // Tab stays inside the dialog
+    for (let i = 0; i < 8; i++) await page.keyboard.press('Tab');
+    assert.equal(await dialog.evaluate((d) => d.contains(document.activeElement)), true, 'focus cannot leave the dialog');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { g.close(); }
+});
+
+test('on a phone the workspace bar fits, its panels stay on screen, the page does not scroll sideways, and the account menu holds the address, Dashboard, and Sign out', async (t) => {
+  if (!browser) return t.skip(why);
+  const g = await stack();
+  try {
+    for (const width of [360, 390]) {
+      const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true });
+      await context.addCookies([{ name: 'gw_session', value: g.store.createSession(g.uid, 600), url: g.base }]);
+      const page = await context.newPage();
+      const shot = async (n) => { if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${n}-${width}.png` }); };
+      await page.goto(`${g.base}/`);
+      const trigger = page.getByRole('button', { name: /^Sandboxes, current:/ });
+      await trigger.waitFor({ timeout: 15000 });
+      const fits = () => page.evaluate(() => ({ sideways: document.documentElement.scrollWidth > window.innerWidth, bar: Math.round(document.querySelector('header').scrollWidth) <= window.innerWidth }));
+      assert.deepEqual(await fits(), { sideways: false, bar: true }, `${width}px: nothing wider than the screen`);
+      const name = await page.locator('header').getByText('Framewrite Workspace').boundingBox();
+      assert.ok(name === null || name.width <= 1, 'only the icon shows, the name is kept for screen readers');
+
+      await trigger.click();
+      const panel = page.getByRole('dialog', { name: 'Your sandboxes' });
+      await panel.waitFor();
+      let r = await panel.boundingBox();
+      assert.ok(r.x >= 0 && r.x + r.width <= width, `${width}px: the switcher panel is on screen (${JSON.stringify(r)})`);
+      await shot('layout-switcher');
+      await page.keyboard.press('Escape');
+
+      await page.getByRole('button', { name: 'Account menu' }).click();
+      const menu = page.getByLabel('Account', { exact: true });
+      await menu.waitFor();
+      r = await menu.boundingBox();
+      assert.ok(r.x >= 0 && r.x + r.width <= width, `${width}px: the account menu is on screen`);
+      assert.match(await menu.innerText(), /layout@example\.com/);
+      await menu.getByRole('link', { name: 'Dashboard' }).waitFor();
+      await menu.getByRole('button', { name: 'Sign out' }).waitFor();
+      await shot('layout-account');
+      await context.close();
+    }
+    // on a desktop the Dashboard link is in the bar itself (right side, with the usage chip and the account), and not repeated in the menu
+    const wide = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await wide.addCookies([{ name: 'gw_session', value: g.store.createSession(g.uid, 600), url: g.base }]);
+    const p = await wide.newPage();
+    await p.goto(`${g.base}/`);
+    await p.getByRole('button', { name: /^Sandboxes, current:/ }).waitFor({ timeout: 15000 });
+    const link = p.getByRole('link', { name: 'Dashboard' });
+    assert.equal(await link.evaluate((e) => e.getBoundingClientRect().x > 640), true, 'on the right half of the bar');
+    assert.equal(await link.isVisible(), true);
+    await p.getByRole('button', { name: 'Account menu' }).click();
+    assert.equal(await p.getByLabel('Account', { exact: true }).getByRole('link', { name: 'Dashboard' }).isVisible(), false, 'and not shown again in the menu');
+    await wide.close();
+  } finally { g.close(); }
+});

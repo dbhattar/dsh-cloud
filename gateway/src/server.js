@@ -37,6 +37,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   const loginIpLimiter = new RateLimiter(cfg.loginMaxPerIp ?? 60, 15 * 60 * 1000);
   const loginEmailLimiter = new RateLimiter(cfg.loginMaxPerEmail ?? 30, 60 * 60 * 1000);
   const feedbackLimiter = new RateLimiter(10, 60 * 60 * 1000);
+  const sandboxWriteLimiter = new RateLimiter(Math.max(1, cfg.sandboxWritesPerMinute ?? 30), 60 * 1000); // per account: each create, delete and switch makes the runner do real work
   const signupLimiter = new RateLimiter(10, 60 * 60 * 1000);
   const inviteLookupLimiter = new RateLimiter(30, 60 * 60 * 1000); // checks of an invite link, per address
   const forgotLimiter = new RateLimiter(5, 60 * 60 * 1000); // reset requests, per address of the caller (every request counts)
@@ -44,7 +45,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   const resetLimiter = new RateLimiter(20, 60 * 60 * 1000); // looks at and uses of a reset link, per address of the caller
   // Each limiter only ever forgot a key when that same key was asked about again, so keys minted by a caller (an email per request)
   // stayed for ever. A timer sweeps them (and each limiter caps its own size).
-  const limiters = [loginLimiter, loginIpLimiter, loginEmailLimiter, feedbackLimiter, signupLimiter, inviteLookupLimiter, forgotLimiter, waitlistLimiter, resetLimiter];
+  const limiters = [sandboxWriteLimiter, loginLimiter, loginIpLimiter, loginEmailLimiter, feedbackLimiter, signupLimiter, inviteLookupLimiter, forgotLimiter, waitlistLimiter, resetLimiter];
   const sweeper = setInterval(() => limiters.forEach((l) => l.sweep()), 5 * 60 * 1000);
   sweeper.unref();
 
@@ -79,7 +80,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   const json = (res, status, obj) => send(res, status, JSON.stringify(obj), { 'content-type': 'application/json' });
   /** The sandbox this account's browser is routed to (its only one, until it makes more). Everything the browser does goes to it. */
   const activeOf = (user) => store.activeSandboxId(user.id) ?? user.id;
-  const SANDBOX_STATUS = { not_found: 404, name_taken: 409, last_sandbox: 409, invalid_name: 400, limit: 409 };
+  const SANDBOX_STATUS = { not_found: 404, name_taken: 409, last_sandbox: 409, invalid_name: 400, limit: 409, rate_limited: 429, bad_request: 400 };
   /** The kinds this account may create: the harness's own, and each other kind only if the operator enabled it AND granted it to the account. */
   const kindsFor = (user) => {
     const allowed = store.allowedKinds(user.id);
@@ -482,10 +483,27 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
     const sbRoute = /^\/gw\/api\/sandboxes(?:\/([1-9][0-9]{0,15})(\/activate)?)?$/.exec(path);
     if (sbRoute) {
       const id = sbRoute[1] ? Number(sbRoute[1]) : null;
+      // A body that is not JSON, or JSON that is not an object (null, a list, a string), is the caller's mistake: 400, never a crash or a stack.
+      const readObject = async () => {
+        let body;
+        try { body = await readJson(req); } catch { throw new SandboxError('bad_request', 'The request body must be a JSON object of up to 4 KB.'); }
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new SandboxError('bad_request', 'The request body must be a JSON object.');
+        return body;
+      };
       try {
+        // Every change makes the runner start, stop or remove something. Reading the list is free; changes are limited per account, so a script that
+        // creates, switches and deletes in a loop cannot keep the host busy. Humans do a handful a minute.
+        if (req.method !== 'GET' && (cfg.sandboxWritesPerMinute ?? 30) > 0) {
+          const key = String(user.id);
+          if (sandboxWriteLimiter.blocked(key)) {
+            if (sandboxWriteLimiter.firstBlock(key)) audit.record('sandbox.rate_limited', { userId: user.id, ip: clientIp(req) });
+            throw new SandboxError('rate_limited', 'Too many changes in a short time. Wait a minute and try again.');
+          }
+          sandboxWriteLimiter.fail(key);
+        }
         if (id === null && req.method === 'GET') return json(res, 200, await sandboxView(user));
         if (id === null && req.method === 'POST') {
-          const body = await readJson(req);
+          const body = await readObject();
           const max = cfg.maxSandboxesPerUser;
           if (max && store.sandboxesOf(user.id).length >= max) throw new SandboxError('limit', `You can have up to ${max} sandboxes. Delete one to make another.`);
           const kind = body.kind === undefined ? DEFAULT_KIND : body.kind; // only a missing kind means the default
@@ -496,8 +514,9 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
           return json(res, 201, { sandbox: made.id, ...(await sandboxView(user)) });
         }
         if (id !== null && !sbRoute[2] && req.method === 'PATCH') {
-          const body = await readJson(req);
+          const body = await readObject();
           store.renameSandbox(user.id, id, body.name);
+          audit.record('sandbox.renamed', { userId: user.id, sandboxId: id, ip: clientIp(req) }); // the name itself is the person's own words and stays out of the audit trail
           return json(res, 200, await sandboxView(user));
         }
         if (id !== null && sbRoute[2] && req.method === 'POST') {

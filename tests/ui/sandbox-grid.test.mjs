@@ -77,21 +77,19 @@ test('the sandbox grid: cards for every sandbox, click opens that sandbox in the
     assert.equal(store.activeSandboxId(uid), second.id);
 
     // 3. the workspace's bar links back to the grid, which now marks Pentest
-    await page.getByRole('link', { name: 'All sandboxes' }).click();
+    await page.getByRole('link', { name: 'Dashboard' }).click();
     await page.waitForURL(`${base}/gw/sandboxes`);
     await page.getByRole('button', { name: 'Open Pentest' }).waitFor();
     assert.match(await page.getByRole('button', { name: 'Open Pentest' }).innerText(), /In use/);
     assert.doesNotMatch(await page.getByRole('button', { name: 'Open Workspace' }).innerText(), /In use/);
+    assert.equal(await page.getByRole('link', { name: /^Open / }).count(), 0, 'the page has no Open Workspace link: a card is how you open a sandbox');
 
     // 4. clicking the one already in use just opens it, changing nothing
     await page.getByRole('button', { name: 'Open Pentest' }).click();
     await page.waitForURL(`${base}/`);
     assert.equal(store.activeSandboxId(uid), second.id);
 
-    // 5. the grid's link goes back to the workspace; signed out, the page asks to sign in and returns to it
-    await page.goto(`${base}/gw/sandboxes`);
-    await page.getByRole('link', { name: /^Open / }).click();
-    await page.waitForURL(`${base}/`);
+    // 5. signed out, the page asks to sign in and returns to it
     const out = await browser.newContext();
     const p2 = await out.newPage();
     await p2.goto(`${base}/gw/sandboxes`);
