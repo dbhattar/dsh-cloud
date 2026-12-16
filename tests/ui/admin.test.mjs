@@ -88,7 +88,9 @@ test('an admin sees the Admin link, opens the panel, sees what admins did, and g
     await Promise.all([page.waitForURL((u) => u.pathname === '/gw/admin'), link.click()]);
     await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
     assert.equal(await page.title(), 'Admin');
-    assert.match(await page.locator('header').innerText(), /boss@example\.com/);
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    assert.match(await page.getByLabel('Account', { exact: true }).innerText(), /boss@example\.com/, 'the address is in the account menu');
+    await page.keyboard.press('Escape');
     const row = page.getByRole('row', { name: /admin\.grant/ });
     await row.waitFor({ timeout: 10000 });
     assert.match(await row.innerText(), /via: cli/);

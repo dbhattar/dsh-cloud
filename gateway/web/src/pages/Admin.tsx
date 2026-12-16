@@ -1,5 +1,5 @@
 import { BrandWordmark } from '../BrandWordmark.tsx';
-import { Button } from '../controls.tsx';
+import { AccountMenu } from '../AccountMenu.tsx';
 import { AuditPage } from './AdminAudit.tsx';
 import { FeedbackPage } from './AdminFeedback.tsx';
 import { InvitesPage } from './AdminInvites.tsx';
@@ -21,11 +21,11 @@ export function Admin({ email, csrf }: { email: string; csrf: string }) {
   return (
     <div className={styles.page}>
       <header className={styles.bar}>
-        <BrandWordmark size={16} />
+        <BrandWordmark size={18} collapseOnPhone />
         <span className={styles.badge}>Admin</span>
+        <span className={styles.spacer} />
         <a className={styles.back} href="/">Back to my workspace</a>
-        <span className={styles.email}>{email}</span>
-        <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
+        <AccountMenu email={email} isAdmin={false} links={[{ href: '/', label: 'Back to my workspace', phoneOnly: true }, { href: '/gw/sandboxes', label: 'Dashboard' }]} />
       </header>
       <div className={styles.body}>
         <nav className={styles.nav} aria-label="Admin sections">
