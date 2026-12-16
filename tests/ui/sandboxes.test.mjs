@@ -148,12 +148,12 @@ test('sandbox management: the switcher switches and links to the grid, where cre
     await page.goto(`${base}/`);
     await frame.getByText('Harness of sandbox 1').waitFor({ timeout: 15000 });
 
-    // 7b. at the limit (4) the New sandbox card is disabled and says why
+    // 7b. at the limit (4) the New sandbox button is disabled and the page says why
     for (const n of ['B', 'C', 'D']) store.createSandbox(uid, { name: n });
     await grid();
     await card('B').waitFor();
     assert.equal(await newCard.isDisabled(), true);
-    assert.match(await newCard.innerText(), /limit of 4/);
+    assert.match(await page.getByRole('status').innerText(), /limit of 4/, 'and the page says why');
 
     // 8. Escape closes the panel
     await page.goto(`${base}/`);

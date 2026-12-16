@@ -133,6 +133,7 @@ test('waitlist: a visitor joins from the sign-in page and confirms; an admin inv
   try {
     const page = await (await browser.newContext({ viewport: { width: 900, height: 800 } })).newPage();
     await page.goto(`${g.base}/gw/login`);
+    await page.getByRole('tab', { name: 'Create account' }).click(); // the waitlist link is with the sign-up form
     await page.getByRole('link', { name: 'Join the waitlist' }).click();
     await page.getByRole('form', { name: 'Join the waitlist' }).getByLabel('Email').fill('hopeful@example.com');
     await page.getByRole('button', { name: 'Join the waitlist' }).click();

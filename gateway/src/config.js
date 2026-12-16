@@ -53,6 +53,7 @@ export function loadConfig(env = process.env) {
     // Kinds of sandbox people may create besides the harness's own, which is always on (common/kinds.js). Unknown names refuse to start.
     enabledKinds: enabledKinds(env.ENABLED_KINDS),
     maxSandboxesPerUser: int('MAX_SANDBOXES_PER_USER', 25), // how many one person may create; 0 = no cap
+    sandboxWritesPerMinute: int('SANDBOX_WRITES_PER_MINUTE', 30), // creates, renames, deletes and switches one account may make per minute; 0 = no limit
     evictAfterIdleSeconds: int('EVICT_AFTER_IDLE_SECONDS', 300), // when full, only sandboxes idle this long may be stopped for a newcomer
     // The waiting room: when full and nothing can be stopped, a newcomer waits in line up to this long and is started as a place
     // frees, instead of being refused. 0 = refuse at once (the old behaviour). Only the first MAX_WAITING are admitted to the line.

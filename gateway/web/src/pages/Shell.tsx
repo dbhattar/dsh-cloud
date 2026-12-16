@@ -6,6 +6,7 @@ import { Button } from '../controls.tsx';
 import { curate } from '../curate.ts';
 import { FEEDBACK_CLOSE } from './Feedback.tsx';
 import type { Policy } from './welcome-text.ts';
+import { AccountMenu } from '../AccountMenu.tsx';
 import { Sandboxes } from './Sandboxes.tsx';
 import { Welcome } from './Welcome.tsx';
 import styles from './Shell.module.css';
@@ -212,18 +213,20 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
   return (
     <div className={styles.shell}>
       <header className={styles.bar}>
-        <BrandWordmark size={16} />
+        <BrandWordmark size={18} collapseOnPhone />
         <Sandboxes onSwitched={switched} onBrowserState={onBrowserState} />
-        <a className={styles.allLink} href="/gw/sandboxes">All sandboxes</a>
-        {isAdmin && <a className={styles.adminLink} href="/gw/admin">Admin</a>}
+        <span className={styles.spacer} />
+        <nav className={styles.nav} aria-label="Workspace"><a className={styles.allLink} href="/gw/sandboxes">Dashboard</a></nav>
         {limits && (
-          <button type="button" className={clsx(styles.usage, banner && styles[`chip_${banner.severity}`])} aria-expanded={panel} aria-haspopup="dialog" onClick={() => { if (!panel) reload(); setPanel((v) => !v); }}>
-            {limits.tokens ? <>Today {compact.format(limits.tokens.day.used)}{limits.tokens.day.limit !== null && ` / ${compact.format(limits.tokens.day.limit)}`} tokens</> : 'Usage'}
+          <button type="button" className={clsx(styles.usage, banner && styles[`chip_${banner.severity}`])} aria-expanded={panel} aria-haspopup="dialog" aria-label={limits.tokens ? `Usage: today ${limits.tokens.day.used} tokens` : 'Usage'} onClick={() => { if (!panel) reload(); setPanel((v) => !v); }}>
+            {limits.tokens ? <>
+              <span className={styles.long}>Today {compact.format(limits.tokens.day.used)}{limits.tokens.day.limit !== null && ` / ${compact.format(limits.tokens.day.limit)}`} tokens</span>
+              <span className={styles.short}>{compact.format(limits.tokens.day.used)}{limits.tokens.day.limit !== null && ` / ${compact.format(limits.tokens.day.limit)}`}</span>
+            </> : 'Usage'}
             {banner && <span className={styles.dot} aria-hidden="true" />}
           </button>
         )}
-        <span className={styles.email}>{email}</span>
-        <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
+        <AccountMenu email={email} isAdmin={isAdmin} links={[{ href: '/gw/sandboxes', label: 'Dashboard', phoneOnly: true }]} />
       </header>
       {panel && limits && <UsagePanel limits={limits} busy={busy} onStop={() => void post('/gw/api/stop?hold=1', 'stop')} onRestart={() => void post('/gw/api/restart', 'restart')} onWelcome={() => { setPanel(false); setWelcome(true); }} />}
       {welcome && <Welcome policy={limits?.policy ?? null} tokens={limits?.tokens ?? null} onClose={closeWelcome} />}

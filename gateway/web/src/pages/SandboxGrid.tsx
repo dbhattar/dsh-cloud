@@ -1,7 +1,8 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrandWordmark } from '../BrandWordmark.tsx';
-import { Button, ErrorNote, inputClass } from '../controls.tsx';
+import { Modal } from '../Modal.tsx';
+import { Button, Chip, ErrorNote, inputClass } from '../controls.tsx';
 import { NAME_MAX, STATE_LABEL, call, mb, type SandboxItem, type SandboxView } from './Sandboxes.tsx';
 import styles from './SandboxGrid.module.css';
 
@@ -14,7 +15,7 @@ const date = (t: number) => new Intl.DateTimeFormat('en', { day: 'numeric', mont
  */
 type Mode = { kind: 'create' } | { kind: 'rename'; id: number } | { kind: 'delete'; id: number };
 
-export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: string; workspaceName?: string | undefined }) {
+export function SandboxGrid({ email }: { email: string; workspaceName?: string | undefined }) {
   const [view, setView] = useState<SandboxView | null>(null);
   const items = view?.sandboxes ?? null;
   const [mode, setMode] = useState<Mode | null>(null);
@@ -82,49 +83,38 @@ export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: str
   const rename = (item: SandboxItem) => void run(() => call('PATCH', `/gw/api/sandboxes/${item.id}`, { name: text }), (v) => { setView(v); start(null); });
   const remove = (item: SandboxItem) => void run(() => call('DELETE', `/gw/api/sandboxes/${item.id}`), (v) => { setView(v); start(null); });
 
+  const count = items?.length ?? 0;
+  const target = mode && mode.kind !== 'create' ? items?.find((x) => x.id === mode.id) ?? null : null;
+  const initial = (name: string) => (name.trim()[0] ?? '?').toUpperCase();
+
   return (
     <div className={styles.page}>
       <header className={styles.bar}>
-        <BrandWordmark size={16} />
-        <a className={styles.back} href="/">Open {workspaceName}</a>
+        <BrandWordmark size={16} className={styles.brand} />
         <span className={styles.email}>{email}</span>
         <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
       </header>
       <main className={styles.main}>
-        <h1 className={styles.title}>Your sandboxes</h1>
+        <div className={styles.titleRow}>
+          <div>
+            <h1 className={styles.title}>Your sandboxes</h1>
+            {view && <p className={styles.fine}>{view.maxSandboxes !== null ? `${count} of ${view.maxSandboxes}` : count}{view.maxRunning === 1 && count > 1 ? ' · one runs at a time' : ''}</p>}
+          </div>
+          {view && <Button className={styles.newButton} disabled={atLimit || opening !== null} onClick={() => start({ kind: 'create' })}>New sandbox</Button>}
+        </div>
+        {atLimit && <p className={styles.fine} role="status">You have reached the limit of {view?.maxSandboxes} sandboxes. Delete one to make another.</p>}
         {error && <ErrorNote>{error}</ErrorNote>}
         {items === null && !error && <p className={styles.fine} role="status">Loading…</p>}
         {items !== null && (
           <ul className={styles.grid}>
             {items.map((s) => (
-              <li key={s.id} className={styles.item}>
-                {mode?.kind === 'rename' && mode.id === s.id ? (
-                  <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) rename(s); }}>
-                    <label className={styles.label} htmlFor="sbx-name">New name</label>
-                    <input id="sbx-name" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus onChange={(e) => setText(e.target.value)} />
-                    <div className={styles.buttons}>
-                      <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Saving…' : 'Save'}</Button>
-                      <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
-                    </div>
-                    {formError && <ErrorNote>{formError}</ErrorNote>}
-                  </form>
-                ) : mode?.kind === 'delete' && mode.id === s.id ? (
-                  <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (text === s.name && !busy) remove(s); }}>
-                    <p className={styles.warn}><strong>Delete “{s.name}”?</strong> Its files, sessions and settings are removed for good. This cannot be undone.</p>
-                    <label className={styles.label} htmlFor="sbx-confirm">Type the name to confirm</label>
-                    <input id="sbx-confirm" className={inputClass} value={text} autoFocus autoComplete="off" onChange={(e) => setText(e.target.value)} />
-                    <div className={styles.buttons}>
-                      <Button type="submit" className={styles.deleteButton} disabled={text !== s.name || busy}>{busy ? 'Deleting…' : 'Delete forever'}</Button>
-                      <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
-                    </div>
-                    {formError && <ErrorNote>{formError}</ErrorNote>}
-                  </form>
-                ) : (
-                  <>
-                    <button type="button" className={clsx(styles.card, s.active && styles.active)} disabled={opening !== null} aria-label={`Open ${s.name}`} aria-current={s.active ? 'true' : undefined} onClick={() => void open(s)}>
+              <li key={s.id} className={clsx(styles.item, s.active && styles.active)}>
+                <>
+                    <button type="button" className={styles.card} disabled={opening !== null} aria-label={`Open ${s.name}`} aria-current={s.active ? 'true' : undefined} onClick={() => void open(s)}>
                       <span className={styles.head}>
+                        <span className={clsx(styles.avatar, s.kind !== 'dsh' && styles.avatarAlt)} aria-hidden="true">{initial(s.name)}</span>
                         <span className={styles.name}>{s.name}</span>
-                        {s.active && <span className={styles.inUse}>In use</span>}
+                        {s.active && <Chip accent>In use</Chip>}
                       </span>
                       <span className={styles.kind}>{s.kindLabel ?? s.kind}</span>
                       <span className={styles.state}>
@@ -137,43 +127,64 @@ export function SandboxGrid({ email, workspaceName = 'Workspace' }: { email: str
                       <button type="button" className={styles.small} aria-label={`Rename ${s.name}`} disabled={opening !== null} onClick={() => start({ kind: 'rename', id: s.id }, s.name)}>Rename</button>
                       {items.length > 1 && <button type="button" className={clsx(styles.small, styles.danger)} aria-label={`Delete ${s.name}`} disabled={opening !== null} onClick={() => start({ kind: 'delete', id: s.id })}>Delete</button>}
                     </div>
-                  </>
-                )}
+                </>
               </li>
             ))}
-            <li className={styles.item}>
-              {mode?.kind === 'create' ? (
-                <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) create(); }}>
-                  <label className={styles.label} htmlFor="sbx-new">Name for the new sandbox</label>
-                  <input id="sbx-new" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus placeholder="For example: Client A" onChange={(e) => setText(e.target.value)} />
-                  {kinds.length > 1 && (
-                    <fieldset className={styles.kinds}>
-                      <legend className={styles.label}>Type</legend>
-                      {kinds.map((k) => (
-                        <label key={k.id} className={styles.kindChoice}>
-                          <input type="radio" name="sbx-kind" value={k.id} checked={kindId === k.id} onChange={() => setKindId(k.id)} />
-                          <span><strong>{k.label}</strong><br /><span className={styles.fine}>{k.description}</span></span>
-                        </label>
-                      ))}
-                    </fieldset>
-                  )}
-                  <p className={styles.fine}>It starts empty, with its own files and sessions, and opens now.</p>
-                  <div className={styles.buttons}>
-                    <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Creating…' : 'Create and open'}</Button>
-                    <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
-                  </div>
-                  {formError && <ErrorNote>{formError}</ErrorNote>}
-                </form>
-              ) : (
-                <button type="button" className={clsx(styles.card, styles.add)} disabled={atLimit || opening !== null} onClick={() => start({ kind: 'create' })}>
-                  <span className={styles.name}>New sandbox</span>
-                  <span className={styles.meta}>{atLimit ? `You have reached the limit of ${view?.maxSandboxes} sandboxes. Delete one to make another.` : 'Start an empty one'}</span>
-                </button>
-              )}
-            </li>
           </ul>
         )}
       </main>
+      {mode?.kind === 'create' && (
+        <Modal title="New sandbox" onClose={() => start(null)}>
+          <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) create(); }}>
+            <label className={styles.label} htmlFor="sbx-new">Name for the new sandbox</label>
+            <input id="sbx-new" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus placeholder="For example: Client A" onChange={(e) => setText(e.target.value)} />
+            {kinds.length > 1 && (
+              <fieldset className={styles.kinds}>
+                <legend className={styles.label}>Type</legend>
+                {kinds.map((k) => (
+                  <label key={k.id} className={styles.kindChoice}>
+                    <input type="radio" name="sbx-kind" value={k.id} checked={kindId === k.id} onChange={() => setKindId(k.id)} />
+                    <span><strong>{k.label}</strong><br /><span className={styles.fine}>{k.description}</span></span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <p className={styles.fine}>It starts empty, with its own files and sessions, and opens now.</p>
+            {formError && <ErrorNote>{formError}</ErrorNote>}
+            <div className={styles.buttons}>
+              <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Creating…' : 'Create and open'}</Button>
+              <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {mode?.kind === 'rename' && target && (
+        <Modal title="Rename sandbox" onClose={() => start(null)}>
+          <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (nameOk && !busy) rename(target); }}>
+            <label className={styles.label} htmlFor="sbx-name">New name</label>
+            <input id="sbx-name" className={inputClass} value={text} maxLength={NAME_MAX} autoFocus onChange={(e) => setText(e.target.value)} />
+            {formError && <ErrorNote>{formError}</ErrorNote>}
+            <div className={styles.buttons}>
+              <Button type="submit" disabled={!nameOk || busy}>{busy ? 'Saving…' : 'Save'}</Button>
+              <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {mode?.kind === 'delete' && target && (
+        <Modal title={`Delete “${target.name}”?`} onClose={() => start(null)}>
+          <form className={styles.form} onSubmit={(e) => { e.preventDefault(); if (text === target.name && !busy) remove(target); }}>
+            <p className={styles.warn}>Its files, sessions and settings are removed for good. This cannot be undone.</p>
+            <label className={styles.label} htmlFor="sbx-confirm">Type the name to confirm</label>
+            <input id="sbx-confirm" className={inputClass} value={text} autoFocus autoComplete="off" onChange={(e) => setText(e.target.value)} />
+            {formError && <ErrorNote>{formError}</ErrorNote>}
+            <div className={styles.buttons}>
+              <Button type="submit" className={styles.deleteButton} disabled={text !== target.name || busy}>{busy ? 'Deleting…' : 'Delete forever'}</Button>
+              <Button type="button" variant="ghost" onClick={() => start(null)}>Cancel</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }

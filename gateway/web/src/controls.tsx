@@ -16,3 +16,8 @@ export const inputClass = styles.input;
 export function ErrorNote({ children }: { children: ReactNode }) {
   return <p className={styles.error} role="alert">{children}</p>;
 }
+
+/** A small pill for a kind or a status. `accent` is for the one that matters ("In use"). */
+export function Chip({ children, accent }: { children: ReactNode; accent?: boolean }) {
+  return <span className={clsx(styles.chip, accent && styles.chipAccent)}>{children}</span>;
+}

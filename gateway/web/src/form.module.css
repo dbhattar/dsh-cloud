@@ -3,7 +3,7 @@
 .divider { margin: 24px 0 0; padding-top: 24px; border-top: 0.5px solid var(--dsw-alias-border-l3); }
 
 .heading { margin: 0; font-size: 16px; line-height: 24px; }
-.good { margin: 0; padding: 8px 10px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-2); border-left: 3px solid var(--dsw-alias-state-success-primary); }
+.good { margin: 0 0 12px; padding: 8px 10px; font-size: 13px; line-height: 20px; border-radius: var(--dsw-radius-md); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2e9e5b) 9%, transparent); border-left: 3px solid var(--dsw-alias-state-success-primary, #2e9e5b); }
 .hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
 .passwordField { display: grid; gap: 4px; }
 .passwordLabel { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
@@ -17,3 +17,12 @@
 .reveal:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .reveal:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; margin: 0 0 20px; background: var(--dsw-alias-bg-layer-2); border-radius: var(--dsw-radius-md); }
+.tab {
+  height: 32px; font: inherit; font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-secondary); background: transparent; border: 0; border-radius: calc(var(--dsw-radius-md) - 2px); cursor: pointer;
+  transition: background var(--gw-ease), color var(--gw-ease);
+}
+.tab:hover { color: var(--dsw-alias-label-primary); }
+.tab[aria-selected='true'] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); box-shadow: var(--gw-shadow-sm); }
+@media (pointer: coarse) { .tab { height: var(--gw-touch); } .reveal { height: 36px; } }
