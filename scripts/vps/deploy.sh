@@ -12,25 +12,30 @@
 #   scripts/vps/deploy.sh deploy < images.env | rollback | status | artex-image < artex.env | --help
 #
 # What `deploy` does, in order, and what it refuses:
-#   1. takes a lock (one deploy at a time) and checks .env (mode 600, DOMAIN set, DSH_IMAGE_PREFIX set, gVisor registered, the runtime not weakened);
+#   1. takes a lock (one deploy at a time) and checks .env (mode 600, DOMAIN set, DSH_IMAGE_PREFIX set, gVisor registered, the runtime not weakened)
+#      and that the disk has room (DEPLOY_MIN_FREE_MB, default 6144, on Docker's and containerd's directories and the checkout), then keeps a copy
+#      of the good .env in .deploy/env.last-good; any of these failing refuses with nothing changed (exit 3);
 #   2. checks every input line: exactly GATEWAY_IMAGE, RUNNER_IMAGE, LLM_PROXY_IMAGE, EGRESS_PROXY_IMAGE and SANDBOX_IMAGE, each
 #      <DSH_IMAGE_PREFIX>-<service>@sha256:<64 hex>, so a deploy can only name this project's images, by digest, never a tag or another registry;
 #   3. when the stack already holds data, takes an encrypted backup first (DSH_BACKUP_RECIPIENT in .env is required) and stops if that fails, with
 #      nothing changed;
-#   4. saves the five lines now in .env as the previous release, writes the new ones (every other line of .env is kept, the file stays mode 600);
+#   4. saves the five lines now in .env as the previous release, writes the new ones (every other line of .env is kept, the file stays mode 600).
+#      The new .env is built beside the old one and checked line for line (a checksum of every kept line, and of the lines added) before it replaces
+#      it, so a full disk or any other failed write leaves the old .env as it was and refuses (exit 3) instead of leaving a truncated one;
 #   5. `docker compose pull`, `up -d --no-build`, waits for the services to be healthy, then asks the gateway for /gw/healthz through Caddy over
 #      HTTPS (a valid certificate, no -k);
 #   6. if any of 5 fails, puts the previous digests back and starts them again (exit 4); with no previous release it says so (exit 5).
 # `artex-image` is a release of its own (the 9 GB ARTEX sandbox image is not one of the five, so an ordinary release never carries it): it checks the one
 # line the same way (<DSH_IMAGE_PREFIX>-sandbox-artex@sha256:<64 hex>), pulls the image first and changes nothing if the pull fails, writes
 # ARTEX_SANDBOX_IMAGE into .env (the other lines are kept, mode 600), recreates ONLY the runner so it starts new ARTEX sandboxes from that image (running
-# sandboxes are separate containers and are not touched), waits for health, and on failure puts the previous value back (exit 4). The disk needs about
-# 10 GB free for the pull; the script does not check, so look at `df` first.
+# sandboxes are separate containers and are not touched), waits for health, and on failure puts the previous value back (exit 4). The image is about
+# 9 GB, so this verb wants DEPLOY_ARTEX_MIN_FREE_MB (default 12288) free before it pulls.
 # It never prints .env, never reads it with the shell (single keys are picked out with grep), and never builds an image.
 #
 # Exit codes: 0 deployed, 2 bad call or bad input, 3 refused before anything changed, 4 failed and rolled back, 5 failed and could not roll back.
 # Settings for tests: DSH_DEPLOY_ROOT (the checkout, default this script's), DEPLOY_POLLS (how many times to check for health before giving up,
-# default 60) and DEPLOY_POLL_SECONDS (the pause between checks, default 3: three minutes in all).
+# default 60), DEPLOY_POLL_SECONDS (the pause between checks, default 3: three minutes in all), DEPLOY_MIN_FREE_MB, DEPLOY_ARTEX_MIN_FREE_MB and
+# DEPLOY_ROLLBACK_MIN_FREE_MB (free disk wanted by deploy, artex-image and rollback; 0 switches the check off).
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -101,12 +106,24 @@ check_lines() {
 current_lines() { # the five lines now in .env, as a file's content
   for v in $VARS; do l="$(grep -E "^$v=" "$ENV_FILE" 2>/dev/null | tail -n 1 || true)"; [ -z "$l" ] || printf '%s\n' "$l"; done
 }
-# write_env FILE: .env without any of the five variables, then the five lines of FILE. Atomic, mode 600, nothing printed.
-write_env() {
-  new="$ENV_FILE.new.$$"
-  ( umask 077; grep -Ev '^[[:space:]]*(GATEWAY_IMAGE|RUNNER_IMAGE|LLM_PROXY_IMAGE|EGRESS_PROXY_IMAGE|SANDBOX_IMAGE)=' "$ENV_FILE" > "$new" || true; cat "$1" >> "$new" )
-  chmod 600 "$new"; mv "$new" "$ENV_FILE"
+# rewrite_env PATTERN FILE|"": .env without the lines that match PATTERN (an ERE), then the lines of FILE (when given). Built in a new file beside .env,
+# mode 600, nothing printed. The new file replaces .env only after it has been checked: the lines kept are exactly the lines that were there and the
+# lines added are exactly FILE's. A write that fails (a full disk makes grep and cat fail part way) or comes out short returns 1 and leaves .env as it was.
+# (An earlier version ignored grep's exit status and moved whatever was written over .env: on a full disk that left it empty.)
+rewrite_env() {
+  new="$ENV_FILE.new.$$"; rm -f "$new"
+  if ! ( umask 077
+         rc=0; grep -Ev "$1" "$ENV_FILE" > "$new" || rc=$?
+         [ "$rc" -le 1 ] || exit 1
+         [ -z "$2" ] || cat "$2" >> "$new" ); then rm -f "$new"; return 1; fi
+  kept_old="$(grep -Ev "$1" "$ENV_FILE" | cksum)"; kept_new="$(grep -Ev "$1" "$new" | cksum)"
+  added_new="$(grep -E "$1" "$new" | cksum)"; if [ -n "$2" ]; then added_want="$(cksum < "$2")"; else added_want="$(printf '' | cksum)"; fi
+  if [ "$kept_old" != "$kept_new" ] || [ "$added_new" != "$added_want" ]; then rm -f "$new"; return 1; fi
+  chmod 600 "$new" && mv "$new" "$ENV_FILE" || { rm -f "$new"; return 1; }
 }
+ENV_WRITE_FAILED=".env could not be rewritten safely (is the disk full? df -h): it was left exactly as it was"
+# write_env FILE: .env without any of the five variables, then the five lines of FILE.
+write_env() { rewrite_env '^[[:space:]]*(GATEWAY_IMAGE|RUNNER_IMAGE|LLM_PROXY_IMAGE|EGRESS_PROXY_IMAGE|SANDBOX_IMAGE)=' "$1"; }
 
 # ---- waiting for the stack ----
 service_state() { # healthy, unhealthy, starting, running (no health check), or absent
@@ -150,6 +167,26 @@ record_release() { # $1 = file with the five lines now running
   printf '%s release %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(cat "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)" >> "$STATE/log"
 }
 
+# ---- room on the disk, and a copy of .env ----
+# free_mb DIR: megabytes free on the filesystem holding DIR (empty when df cannot say).
+free_mb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }'; }
+# need_disk MB: refuses (exit 3, nothing changed) when Docker's directory, containerd's or the checkout has less than MB free. 0 switches it off.
+need_disk() {
+  want="$1"; [ "$want" -gt 0 ] 2>/dev/null || return 0
+  droot="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+  for d in "$droot" /var/lib/docker /var/lib/containerd "$ROOT"; do
+    case "$d" in /*) [ -d "$d" ] || continue ;; *) continue ;; esac
+    have="$(free_mb "$d")"; [ -n "$have" ] || continue
+    [ "$have" -ge "$want" ] || die 3 "only $have MB free on $d, and this needs $want MB: free space first (docker image prune -a -f is safe; never prune volumes, they hold people's files), then run it again. Nothing was changed"
+  done
+}
+# save_env_copy: .env as it is now, in .deploy/env.last-good (mode 600, the same trust as .env itself), so a damaged .env can be put back by hand.
+save_env_copy() {
+  mkdir -p "$STATE"; chmod 700 "$STATE" 2>/dev/null || true
+  ( umask 077; rm -rf "$STATE/env.last-good.new"; cp "$ENV_FILE" "$STATE/env.last-good.new" && cmp -s "$ENV_FILE" "$STATE/env.last-good.new" && mv "$STATE/env.last-good.new" "$STATE/env.last-good" ) \
+    || { rm -rf "$STATE/env.last-good.new" 2>/dev/null || true; die 3 "could not save a copy of .env in $STATE (is the disk full?). Nothing was changed"; }
+}
+
 # ---- common checks ----
 preflight() {
   [ -f "$ENV_FILE" ] || die 3 "$ENV_FILE does not exist (create it first: docs/deploy-first-vps.md)"
@@ -177,12 +214,13 @@ cmd_status() {
 # restore_previous: the saved lines go back into .env and are started again. Returns non-zero when it could not.
 restore_previous() {
   [ -s "$STATE/previous.env" ] || return 1
-  write_env "$STATE/previous.env"
+  write_env "$STATE/previous.env" || return 1
   start_known_release
 }
 
 cmd_deploy() {
   acquire_lock; preflight
+  need_disk "${DEPLOY_MIN_FREE_MB:-6144}"; save_env_copy
   say "checking the release"
   input="$STATE/input.$$"; ( umask 077; head -c 4096 > "$input" )
   trap 'rm -f "$input"; rm -rf "$STATE/lock"' EXIT
@@ -205,9 +243,9 @@ cmd_deploy() {
     note "no data on this server yet: no backup needed"
   fi
 
-  if [ "$first" = 0 ]; then ( umask 077; cp "$STATE/before.env" "$STATE/previous.env" ); else rm -f "$STATE/previous.env"; fi
   say "writing the release into .env and starting it"
-  write_env "$input"
+  write_env "$input" || die 3 "$ENV_WRITE_FAILED; nothing was changed"
+  if [ "$first" = 0 ]; then ( umask 077; cp "$STATE/before.env" "$STATE/previous.env" ); else rm -f "$STATE/previous.env"; fi
   if start_release; then
     record_release "$input"
     say "deployed"; note "services healthy and the gateway answers over HTTPS on $(envval DOMAIN)"
@@ -225,6 +263,7 @@ cmd_deploy() {
 
 cmd_rollback() {
   acquire_lock; preflight
+  need_disk "${DEPLOY_ROLLBACK_MIN_FREE_MB:-200}"; save_env_copy
   [ -s "$STATE/previous.env" ] || die 3 "there is no previous release saved (nothing to roll back to)"
   PREFIX="$(envval DSH_IMAGE_PREFIX)"
   check_lines "$STATE/previous.env" "$PREFIX" || die 3 "the saved previous release does not pass the checks"
@@ -235,27 +274,24 @@ cmd_rollback() {
     note "backup taken and verified"
   fi
   cp "$STATE/previous.env" "$STATE/target.env"
-  write_env "$STATE/target.env"
+  write_env "$STATE/target.env" || { rm -f "$STATE/target.env"; die 3 "$ENV_WRITE_FAILED; nothing was changed"; }
   if start_known_release; then
     # What was running is now the one to go back to, so a second rollback undoes this one.
     [ ! -s "$STATE/before.env" ] || ( umask 077; cp "$STATE/before.env" "$STATE/previous.env" )
     record_release "$STATE/target.env"; rm -f "$STATE/target.env"
     say "rolled back"; exit 0
   fi
-  [ ! -s "$STATE/before.env" ] || { write_env "$STATE/before.env"; start_known_release || true; }
+  [ ! -s "$STATE/before.env" ] || { write_env "$STATE/before.env" && { start_known_release || true; }; }
   die 5 "the previous release did not come up; the release that was running before is back in .env: check docker compose ps and logs"
 }
 
 # ---- the ARTEX sandbox image: its own release ----
 # set_artex FILE|"": .env without any ARTEX_SANDBOX_IMAGE line, then the line in FILE (when given). Atomic, mode 600, nothing printed.
-set_artex() {
-  new="$ENV_FILE.new.$$"
-  ( umask 077; grep -Ev '^[[:space:]]*ARTEX_SANDBOX_IMAGE=' "$ENV_FILE" > "$new" || true; [ -z "$1" ] || cat "$1" >> "$new" )
-  chmod 600 "$new"; mv "$new" "$ENV_FILE"
-}
+set_artex() { rewrite_env '^[[:space:]]*ARTEX_SANDBOX_IMAGE=' "$1"; }
 start_runner() { compose up -d --no-build --no-deps sandbox-runner >/dev/null && wait_healthy && smoke_local; }
 cmd_artex_image() {
   acquire_lock; preflight
+  need_disk "${DEPLOY_ARTEX_MIN_FREE_MB:-12288}"; save_env_copy
   say "checking the ARTEX image line"
   input="$STATE/artex-input.$$"; ( umask 077; head -c 1024 > "$input" )
   trap 'rm -f "$input"; rm -rf "$STATE/lock"' EXIT
@@ -269,7 +305,7 @@ cmd_artex_image() {
   say "pulling it (nothing changes if this fails)"
   docker pull "$ref" >/dev/null || die 3 "could not pull $ref (nothing was changed)"
   say "writing it into .env and recreating the runner"
-  set_artex "$input"
+  set_artex "$input" || die 3 "$ENV_WRITE_FAILED; the image was pulled but nothing else was changed"
   if start_runner; then
     mkdir -p "$STATE"; ( umask 077; [ ! -s "$STATE/artex-before.env" ] || cp "$STATE/artex-before.env" "$STATE/artex-previous.env"; cp "$input" "$STATE/artex-current.env" )
     printf '%s artex-image %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "${ref##*@sha256:}" | cut -c1-12)" >> "$STATE/log"
@@ -277,7 +313,7 @@ cmd_artex_image() {
     exit 0
   fi
   say "the runner did not come up with it; putting the previous value back"
-  if [ -s "$STATE/artex-before.env" ]; then set_artex "$STATE/artex-before.env"; else set_artex ""; fi
+  if [ -s "$STATE/artex-before.env" ]; then set_artex "$STATE/artex-before.env" || true; else set_artex "" || true; fi
   if start_runner; then die 4 "the runner failed with the new image; the previous setting is back and healthy"; fi
   die 5 "the runner failed with the new image and did not come up with the previous setting either: check docker compose ps and logs"
 }

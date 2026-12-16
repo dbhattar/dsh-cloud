@@ -3,7 +3,7 @@
 // their calls; one test also asks the real `docker compose config` whether the rewritten .env still parses (skipped without Docker).
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -66,7 +66,7 @@ function world({ env = BASE_ENV(OLD), mode = 0o600 } = {}) {
     called: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(Boolean) : []),
     run: (verb, { input = '', extraEnv = {}, sshCommand } = {}) => spawnSync('sh', [SCRIPT, ...(sshCommand === undefined ? [verb] : [])], {
       encoding: 'utf8', input,
-      env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, DSH_DEPLOY_ROOT: root, STUB_CALLS: calls, STUB_ENV: join(root, '.env'), DEPLOY_POLLS: '2', DEPLOY_POLL_SECONDS: '0',
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, DSH_DEPLOY_ROOT: root, STUB_CALLS: calls, STUB_ENV: join(root, '.env'), DEPLOY_POLLS: '2', DEPLOY_POLL_SECONDS: '0', DEPLOY_MIN_FREE_MB: '0', DEPLOY_ARTEX_MIN_FREE_MB: '0', DEPLOY_ROLLBACK_MIN_FREE_MB: '0',
         ...(sshCommand === undefined ? {} : { SSH_ORIGINAL_COMMAND: sshCommand }), ...extraEnv },
     }),
   };
@@ -390,4 +390,113 @@ test('artex-image: asked for over SSH it works, with extra words it is refused a
   const r = w.run('', { sshCommand: 'artex-image; id', input: ARTEX_LINE('b') });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /unknown command/);
+});
+
+// ---- a full disk: what happened on a real server (2026-12-15): a pull ran out of space, the rollback's .env rewrite then failed part way and the
+// half-written file was moved over .env, leaving it empty. ----
+const REAL_GREP = spawnSync('sh', ['-c', 'command -v grep'], { encoding: 'utf8' }).stdout.trim();
+/** A `grep` that models a full disk once: the first filtering run (grep -Ev ... .env) writes the first two lines and then fails, or, with
+ *  mode "short", writes them and still exits 0 (a failure nothing reported). Everything else is the real grep. */
+function fullDiskGrep(w, mode) {
+  const marker = join(w.root, '_grep_failed');
+  writeFileSync(join(w.root, '_bin', 'grep'), `#!/bin/sh
+if [ "\$1" = "-Ev" ] && [ ! -e "${marker}" ] && case "\$2" in *_IMAGE*) true;; *) false;; esac && [ -n "\${3:-}" ] && [ "\${3##*/}" = ".env" ]; then
+  : > "${marker}"
+  ${REAL_GREP} "$@" | head -n 2
+  ${mode === 'short' ? 'exit 0' : 'exit 2'}
+fi
+exec ${REAL_GREP} "$@"
+`);
+  chmodSync(join(w.root, '_bin', 'grep'), 0o755);
+  return marker;
+}
+const leftovers = (w) => readdirSync(w.root).filter((f) => f.startsWith('.env.new'));
+
+test('a full disk during the .env rewrite (grep or cat failing part way) leaves .env exactly as it was and refuses, for the deploy and for the rollback', () => {
+  for (const mode of ['fails', 'short']) {
+    const w = world(); const before = w.env();
+    const marker = fullDiskGrep(w, mode);
+    const r = w.run('deploy', { input: NEW });
+    assert.ok(existsSync(marker), `${mode}: the broken grep ran`);
+    assert.equal(r.status, 3, `${mode}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /could not be rewritten safely.*left exactly as it was/);
+    assert.equal(w.env(), before, `${mode}: .env is byte for byte what it was`);
+    assert.deepEqual(leftovers(w), [], `${mode}: no half-written file is left beside it`);
+    assert.ok(!w.called().some((c) => /compose .* up/.test(c)), `${mode}: nothing was started`);
+    assert.ok(!existsSync(join(w.root, '.deploy', 'previous.env')), `${mode}: the previous release was not recorded as if something had changed`);
+    // the next run, with room again, works
+    assert.equal(w.run('deploy', { input: NEW }).status, 0, `${mode}: and a later deploy goes through`);
+  }
+  const w = world(); const ok = w.run('deploy', { input: NEW }); assert.equal(ok.status, 0);
+  const before = w.env(); fullDiskGrep(w, 'fails');
+  const r = w.run('rollback');
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(w.env(), before, 'a rollback that cannot write .env does not touch it');
+});
+
+test('a failed rollback after a failed deploy cannot empty .env (the way it happened): the new release fails, the rewrite for the rollback fails, .env keeps every secret', () => {
+  const w = world();
+  const r = w.run('deploy', { input: BAD, extraEnv: { STUB_BAD: `GATEWAY_IMAGE=.*${'c'.repeat(64)}` } }); // fails its health check, rolls back: fine
+  assert.equal(r.status, 4);
+  // now the same with the disk full at the moment of the rollback's rewrite: the first rewrite (the new release) works, the second does not
+  const w2 = world(); const before = w2.env();
+  writeFileSync(join(w2.root, '_bin', 'grep'), `#!/bin/sh
+n=$(cat "${join(w2.root, '_n')}" 2>/dev/null || echo 0)
+if [ "$1" = "-Ev" ] && case "$2" in *_IMAGE*) true;; *) false;; esac && [ "${'${3##*/}'}" = ".env" ]; then
+  n=$((n+1)); echo $n > "${join(w2.root, '_n')}"
+  if [ "$n" -ge 3 ]; then : > /dev/null; ${REAL_GREP} "$@" | head -n 1; exit 2; fi
+fi
+exec ${REAL_GREP} "$@"
+`); chmodSync(join(w2.root, '_bin', 'grep'), 0o755);
+  const r2 = w2.run('deploy', { input: BAD, extraEnv: { STUB_BAD: `GATEWAY_IMAGE=.*${'c'.repeat(64)}` } });
+  assert.equal(r2.status, 5, `${r2.stdout}${r2.stderr}`);
+  const after = w2.env();
+  for (const key of ['DOMAIN=cloud.example.com', 'RUNNER_SECRET=', 'LLM_ADMIN_SECRET=', 'UPSTREAM_API_KEY=', 'DSH_BACKUP_RECIPIENT=']) assert.ok(after.includes(key), `${key} is still in .env`);
+  assert.deepEqual(leftovers(w2), [], 'nothing half-written is left');
+  assert.match(readFileSync(join(w2.root, '.deploy', 'env.last-good'), 'utf8'), /RUNNER_SECRET=/, 'and the copy of the good .env is there too');
+  assert.notEqual(before, '', 'sanity');
+});
+
+test('before any change the script keeps a copy of the good .env in .deploy/env.last-good (mode 600), for deploy, rollback and artex-image; status never prints it', () => {
+  const w = world(); const original = w.env();
+  assert.equal(w.run('deploy', { input: NEW }).status, 0);
+  const copy = join(w.root, '.deploy', 'env.last-good');
+  assert.equal(readFileSync(copy, 'utf8'), original, 'the copy is the .env from before the deploy');
+  assert.equal(statSync(copy).mode & 0o777, 0o600);
+  const afterDeploy = w.env();
+  assert.equal(w.run('artex-image', { input: ARTEX_LINE('a') }).status, 0);
+  assert.equal(readFileSync(copy, 'utf8'), afterDeploy, 'the next change copies the .env as it was then');
+  assert.equal(w.run('rollback').status, 0);
+  assert.ok(!w.run('status').stdout.includes('RUNNER_SECRET'));
+  // a copy that cannot be made refuses before anything changes
+  const realCp = spawnSync('sh', ['-c', 'command -v cp'], { encoding: 'utf8' }).stdout.trim();
+  const w2 = world();
+  writeFileSync(join(w2.root, '_bin', 'cp'), `#!/bin/sh\nfor last; do :; done\ncase "$last" in *env.last-good.new) exit 1 ;; esac\nexec ${realCp} "$@"\n`); chmodSync(join(w2.root, '_bin', 'cp'), 0o755);
+  const r = w2.run('deploy', { input: NEW });
+  assert.equal(r.status, 3, r.stderr); assert.match(r.stderr, /could not save a copy of \.env/);
+  assert.ok(!w2.called().some((c) => /compose|backup/.test(c)));
+});
+
+test('not enough free disk refuses first, with the numbers and the safe commands, and changes and pulls nothing (deploy, artex-image, rollback); 0 switches the check off', () => {
+  const huge = '999999999';
+  for (const [verb, input, key] of [['deploy', NEW, 'DEPLOY_MIN_FREE_MB'], ['artex-image', ARTEX_LINE('a'), 'DEPLOY_ARTEX_MIN_FREE_MB']]) {
+    const w = world(); const before = w.env();
+    const r = w.run(verb, { input, extraEnv: { [key]: huge } });
+    assert.equal(r.status, 3, `${verb}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /only \d+ MB free on \/.*needs 999999999 MB/);
+    assert.match(r.stderr, /docker image prune -a -f is safe; never prune volumes/);
+    assert.equal(w.env(), before, `${verb}: .env untouched`);
+    assert.ok(!existsSync(join(w.root, '.deploy', 'env.last-good')), `${verb}: not even the copy was made`);
+    assert.ok(!w.called().some((c) => /pull|compose|backup/.test(c)), `${verb}: no pull, no up, no backup`);
+  }
+  const w = world(); assert.equal(w.run('deploy', { input: NEW }).status, 0);
+  const r = w.run('rollback', { extraEnv: { DEPLOY_ROLLBACK_MIN_FREE_MB: huge } });
+  assert.equal(r.status, 3, r.stderr); assert.match(r.stderr, /MB free/);
+  assert.equal(world().run('deploy', { input: NEW, extraEnv: { DEPLOY_MIN_FREE_MB: '0' } }).status, 0);
+});
+
+test('the ARTEX image wants more room than a release by default (it is about 9 GB), and the thresholds are the documented ones', () => {
+  const src = readFileSync(SCRIPT, 'utf8');
+  assert.match(src, /DEPLOY_MIN_FREE_MB:-6144/); assert.match(src, /DEPLOY_ARTEX_MIN_FREE_MB:-12288/); assert.match(src, /DEPLOY_ROLLBACK_MIN_FREE_MB:-200/);
+  assert.match(src, /never prune volumes/);
 });
