@@ -42,6 +42,17 @@ These apply to every change, however small. They exist because each one was lear
 - Test a script like code: a unit or Docker test for what it does, plus a run that shows it failing correctly (`tests/phase4/backup.test.mjs` is the pattern). Add `sh -n` coverage by listing it under `scripts/` (CI parses every `scripts/*.sh`) and mention it in the doc for its topic.
 - Browser check scripts (sign in as a fresh user, look for a popup) belong here too once they are used a second time.
 
+## Building or changing an API: think like an attacker
+
+Applies to every route, socket, script entry point and verb (gateway, runner, llm-proxy, egress proxy, deploy script), and to anything a person can reach from outside. Before it is done, go through it from the outside in and write down what you found:
+
+- **Who can call it?** Nobody without a session; each route checks the caller's own account for the object it names (another person's id gets the same answer as an id that does not exist). A write that a browser sends with a cookie is refused when its `Origin` is another site.
+- **What if the input is hostile?** Ids, bodies, names, kinds, paths and headers have a type, a size and a character set; anything else is a plain 4xx, never a 500, a stack trace or a changed record. Dot segments, encodings, huge or non-object bodies, prototype-looking keys.
+- **What if the caller is a script?** Anything that makes the runner start, stop, delete or send mail is limited per account and per address, and a refusal is written to the audit trail once. Failed sign-ins lock out.
+- **What does it leak?** No schema or docs endpoint in production, no account or object names in refusals, no secrets, tokens or model content in logs, the audit trail or error text.
+- **What is the least it needs?** Smallest privilege, narrowest network reach, no new open port, secrets only where they are used.
+- Each defence gets a test that fails when the defence is removed (see `tests/gateway/sandbox-api-hardening.test.mjs` for the shape). List what is still open in the doc for the topic, under "not verified".
+
 ## Working in this repository
 
 - **Layout:** `gateway/` (login, routing, limits, audit), `runner/` (the only holder of the Docker socket), `llm-proxy/`, `egress-proxy/`, `sandbox/` (image, entrypoint with the harness policy patch), `infra/` (compose, Caddy), `scripts/`, `tests/`, `docs/`. Start with `README.md`, `docs/plan.md` and the current phase plan.
