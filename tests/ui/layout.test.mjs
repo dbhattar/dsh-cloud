@@ -134,3 +134,35 @@ test('on a phone the workspace bar fits, its panels stay on screen, the page doe
     await wide.close();
   } finally { g.close(); }
 });
+
+test('the admin pages fit a phone: no page is wider than the screen, a wide table scrolls inside itself, the section links scroll as one row, and the bar matches the workspace bar', async (t) => {
+  if (!browser) return t.skip(why);
+  const g = await stack();
+  try {
+    g.store.setAdmin('layout@example.com', true);
+    g.store.createUser('a-person-with-a-really-long-address-to-make-a-table-wide@subdomain.example-company.example', hashPassword('a-long-password-1'));
+    for (let i = 0; i < 12; i++) g.store.addAudit({ event: 'sandbox.start', userId: 1, detail: { resumed: true, ms: 3200 + i, note: 'a long detail that makes the audit row wide '.repeat(3) } });
+    const context = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true });
+    await context.addCookies([{ name: 'gw_session', value: g.store.createSession(g.uid, 600), url: g.base }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    for (const section of ['', '/users', '/invites', '/waitlist', '/feedback', '/audit', '/policies']) {
+      await page.goto(`${g.base}/gw/admin${section}`);
+      await page.getByRole('heading', { level: 1 }).waitFor();
+      await page.waitForTimeout(300);
+      const m = await page.evaluate(() => ({ sideways: document.documentElement.scrollWidth - window.innerWidth, nav: (() => { const n = document.querySelector('nav[aria-label="Admin sections"]'); return n ? [n.scrollWidth > n.clientWidth, Math.round(n.getBoundingClientRect().width)] : null; })() }));
+      assert.ok(m.sideways <= 0, `/gw/admin${section}: the page is ${m.sideways}px wider than the screen`);
+      assert.deepEqual([m.nav[0], m.nav[1] <= 390], [true, true], 'the section links scroll sideways inside their own row');
+      const gap = await page.evaluate(() => Math.round(document.querySelector('h1').getBoundingClientRect().top - document.querySelector('nav[aria-label="Admin sections"]').getBoundingClientRect().bottom));
+      assert.ok(gap < 60, `/gw/admin${section}: the title is ${gap}px under the section links (the page grid must not stretch its rows)`);
+      if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/layout-admin${section.replace('/', '-') || '-overview'}-390.png` });
+    }
+    await page.goto(`${g.base}/gw/admin/audit`);
+    assert.equal(await page.locator('header').evaluate((h) => Math.round(h.getBoundingClientRect().height)), 48, 'the same 48 px bar');
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByLabel('Account', { exact: true }).getByRole('link', { name: 'Back to my workspace' }).waitFor();
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally { g.close(); }
+});
