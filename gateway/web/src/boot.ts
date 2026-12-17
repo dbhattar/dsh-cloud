@@ -1,5 +1,6 @@
 /** Page data the gateway embeds in `<script id="gw-boot">`; mirrors the page functions in ../../src/pages.js. */
-export type Boot =
+export type Boot = BootPage & { ga?: string };
+type BootPage =
   | { page: 'login'; error?: string; notice?: string; canReset?: boolean; canJoinWaitlist?: boolean; allowSignup: boolean; inviteRequired?: boolean; invite?: { code: string; status: 'valid' | 'used' | 'expired' | 'revoked' | 'unknown' } | null; next?: string | null; email?: string | null; mode?: 'login' | 'signup' }
   | { page: 'forgot'; available: boolean; sent: boolean; error?: string; email?: string | null }
   | { page: 'waitlist'; done: boolean; confirmMail: boolean; error?: string; email?: string | null }

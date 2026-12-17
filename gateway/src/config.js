@@ -7,6 +7,13 @@ function enabledKinds(value) {
   return [...new Set([DEFAULT_KIND, ...names])];
 }
 
+/** A GA4 measurement id, or '' for none. A bad value stops the gateway at start: it is written into pages, so only the known shape is accepted. */
+function gaId(value) {
+  const v = String(value ?? '').trim();
+  if (v && !/^G-[A-Z0-9]{4,20}$/.test(v)) throw new Error('GA_MEASUREMENT_ID must look like G-XXXXXXXXXX (or be empty for no analytics)');
+  return v;
+}
+
 export function loadConfig(env = process.env) {
   const publicUrl = env.PUBLIC_URL;
   if (!publicUrl) throw new Error('PUBLIC_URL is required (e.g. https://localhost/)');
@@ -53,6 +60,7 @@ export function loadConfig(env = process.env) {
     // Kinds of sandbox people may create besides the harness's own, which is always on (common/kinds.js). Unknown names refuse to start.
     enabledKinds: enabledKinds(env.ENABLED_KINDS),
     maxSandboxesPerUser: int('MAX_SANDBOXES_PER_USER', 25), // how many one person may create; 0 = no cap
+    gaMeasurementId: gaId(env.GA_MEASUREMENT_ID), // Google Analytics 4 id (G-XXXX) for page views on the sign-in, dashboard and workspace pages; empty = no analytics (docs/analytics.md)
     sandboxWritesPerMinute: int('SANDBOX_WRITES_PER_MINUTE', 30), // creates, renames, deletes and switches one account may make per minute; 0 = no limit
     evictAfterIdleSeconds: int('EVICT_AFTER_IDLE_SECONDS', 300), // when full, only sandboxes idle this long may be stopped for a newcomer
     // The waiting room: when full and nothing can be stopped, a newcomer waits in line up to this long and is started as a place

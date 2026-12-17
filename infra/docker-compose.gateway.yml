@@ -78,6 +78,7 @@ services:
       MAX_RUNNING_SANDBOXES: ${MAX_RUNNING_SANDBOXES:-20} # 0 = unlimited
       MAX_RUNNING_PER_USER: ${MAX_RUNNING_PER_USER:-1} # how many of one person's sandboxes run at once; 0 = no cap
       MAX_SANDBOXES_PER_USER: ${MAX_SANDBOXES_PER_USER:-25} # how many one person may create; 0 = unlimited
+      GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-} # Google Analytics 4 id (G-XXXX) for page views on the sign-in, dashboard and workspace pages; empty = off (docs/analytics.md)
       SANDBOX_WRITES_PER_MINUTE: ${SANDBOX_WRITES_PER_MINUTE:-30} # creates, renames, deletes and switches one account may make per minute; 0 = no limit
       ENABLED_KINDS: ${ENABLED_KINDS:-} # other kinds of sandbox people may create (common/kinds.js); empty = the harness only
       # A sandbox whose agent is busy (model calls or CPU use) stays up with no browser attached, up to this long after
