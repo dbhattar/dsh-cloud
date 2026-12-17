@@ -32,7 +32,9 @@ if [ $mode = enc ]; then { echo "STUBAGE $rec"; cat; } > "$out"; else
   sed 1d "$file"; fi
 `);
   chmodSync(join(bin, 'docker'), 0o755); chmodSync(join(bin, 'age'), 0o755);
-  const path = withAge ? `${bin}:${process.env.PATH}` : `${join(root, 'bin-noage')}:${process.env.PATH}`;
+  // Without age: the stub is left out and so is every PATH directory that holds a real `age`, so the test means the same on a machine that has it.
+  const withoutAge = process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'age'))).join(':');
+  const path = withAge ? `${bin}:${process.env.PATH}` : `${join(root, 'bin-noage')}:${withoutAge}`;
   if (!withAge) { mkdirSync(join(root, 'bin-noage')); writeFileSync(join(root, 'bin-noage', 'docker'), readFileSync(join(bin, 'docker'))); chmodSync(join(root, 'bin-noage', 'docker'), 0o755); }
   const env = { ...process.env, PATH: path, HOME: home, TMPDIR: tmp, DSH_BACKUP_DIR: '', DSH_BACKUP_RECIPIENT: '' };
   const run = (script, args, extra = {}) => spawnSync(join(ROOT, 'scripts', script), args, { encoding: 'utf8', env: { ...env, ...extra } });
@@ -78,7 +80,6 @@ test('--encrypt-to writes dsh-STAMP.tar.age owner-only and removes the plaintext
 
 test('asking for encryption without age installed refuses instead of writing plaintext', () => {
   const w = world({ withAge: false });
-  if (spawnSync('sh', ['-c', 'PATH=/usr/bin:/bin command -v age']).status === 0) return; // a real age is on the system PATH: cannot hide it
   const r = w.run('backup.sh', ['--no-verify', '--encrypt-to', KEY]);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /age is not installed/);
