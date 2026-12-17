@@ -9,6 +9,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 a { color: var(--dsw-alias-state-business-primary); }
+h1, h2, h3 { font-family: var(--gw-font-display); letter-spacing: -0.015em; }
 *:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 
 /* The gateway's own layout tokens (the colours come from the design platform's --dsw-alias-* set, so the pages match the app in the frame). */
