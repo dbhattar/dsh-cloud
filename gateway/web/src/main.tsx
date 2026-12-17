@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { startAnalytics } from './analytics.ts';
 import { readBoot } from './boot.ts';
 import { Admin } from './pages/Admin.tsx';
 import { Feedback } from './pages/Feedback.tsx';
@@ -24,6 +25,8 @@ const boot = readBoot();
 // The launching page lives in that iframe on purpose, so it never busts.
 // Feedback also stays put: the shell shows it in a dialog.
 if (boot.page !== 'launching' && boot.page !== 'shell' && boot.page !== 'feedback' && top !== self && top) top.location.href = location.href;
+
+if (boot.ga && top === self) startAnalytics(boot.ga, boot.page);
 
 function App() {
   switch (boot.page) {

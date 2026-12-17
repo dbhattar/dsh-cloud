@@ -6,7 +6,7 @@ import { Audit } from './audit.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
-import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
+import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
@@ -27,6 +27,7 @@ const INVITE_MESSAGES = {
 const ASSET_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 export function createGateway({ cfg, store, manager, kinds = KINDS, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
+  setAnalytics(cfg.gaMeasurementId);
   const mail = createMailFlows({ cfg, store, mailer, audit });
   // Admin-editable settings: the stored overrides are applied to cfg now, and again on every change (policy.js).
   const policies = createPolicies({ cfg, store, log });

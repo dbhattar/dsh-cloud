@@ -23,7 +23,15 @@ const embed = (data) =>
     .replace(/</g, '\\u003c')
     .replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 
+// Analytics (docs/analytics.md): the measurement id is embedded only in the pages listed here. The reset, invite-bearing notice,
+// launching, feedback and admin pages never get it, so no tracker script runs where tokens, mail content or account data are shown.
+const ANALYTICS_PAGES = new Set(['login', 'waitlist', 'sandboxes', 'shell']);
+let analyticsId = '';
+/** Set once by the server from `GA_MEASUREMENT_ID`; '' turns analytics off. */
+export function setAnalytics(id) { analyticsId = id || ''; }
+
 function render(title, data) {
+  if (analyticsId && ANALYTICS_PAGES.has(data.page)) data = { ...data, ga: analyticsId };
   return loadTemplate()
     .replace('<!--gw:title-->', () => esc(title))
     .replace('<!--gw:boot-->', () => `<script id="gw-boot" type="application/json">${embed(data)}</script>`);
