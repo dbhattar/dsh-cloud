@@ -3,11 +3,12 @@
   background: rgba(10, 12, 16, 0.45); backdrop-filter: blur(2px); animation: fade 120ms ease-out;
 }
 .dialog {
-  width: min(440px, 100%); max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 24px; display: grid; gap: 12px;
+  width: min(440px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 24px; display: grid; gap: 12px;
   background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); color: var(--dsw-alias-label-primary);
   border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 16px; box-shadow: var(--gw-shadow-md); animation: rise 160ms cubic-bezier(0.2, 0, 0, 1);
 }
+.wide { width: min(520px, 100%); }
 .title { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
-@media (max-width: 480px) { .overlay { place-items: end center; padding: 0; } .dialog { width: 100%; border-radius: 16px 16px 0 0; padding: 20px 16px 24px; } }
+@media (max-width: 480px) { .overlay { place-items: end center; padding: 0; } .dialog { width: 100%; max-height: 100dvh; padding-bottom: calc(24px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; padding: 20px 16px 24px; } }

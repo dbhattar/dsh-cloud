@@ -7,6 +7,7 @@ import { curate } from '../curate.ts';
 import { FEEDBACK_CLOSE } from './Feedback.tsx';
 import type { Policy } from './welcome-text.ts';
 import { AccountMenu } from '../AccountMenu.tsx';
+import { DISMISS_POPUPS } from '../Modal.tsx';
 import { Sandboxes } from './Sandboxes.tsx';
 import { Welcome } from './Welcome.tsx';
 import styles from './Shell.module.css';
@@ -185,6 +186,8 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
     const original = win.open.bind(win);
     win.open = (url, ...rest) => {
       if (isFeedbackUrl(url)) {
+        setPanel(false);
+        dispatchEvent(new Event(DISMISS_POPUPS)); // the switcher and account menu must not stay open behind the form
         setFeedback(new URL(url, location.href).href);
         return null;
       }
@@ -197,8 +200,11 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
   useEffect(() => {
     if (!panel) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPanel(false); };
+    const shut = () => setPanel(false); // focus moved into the workspace frame, or a dialog opened
     addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
+    addEventListener('blur', shut);
+    addEventListener(DISMISS_POPUPS, shut);
+    return () => { removeEventListener('keydown', onKey); removeEventListener('blur', shut); removeEventListener(DISMISS_POPUPS, shut); };
   }, [panel]);
 
   useEffect(() => {

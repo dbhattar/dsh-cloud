@@ -166,3 +166,60 @@ test('the admin pages fit a phone: no page is wider than the screen, a wide tabl
     await context.close();
   } finally { g.close(); }
 });
+
+test('on a phone the welcome and feedback dialogs fit the screen, stay above the bar and its panels, and close the right way', async (t) => {
+  if (!browser) return t.skip(why);
+  const g = await stack();
+  try {
+    for (const width of [360, 390]) {
+      const first = g.store.createUser(`newcomer${width}@example.com`, hashPassword('a-long-password-1')); // never welcomed; closing the welcome records it
+      const height = 640;
+      // Welcome: the text may scroll, the button must stay reachable; a tap outside is not "seen it"; Escape closes.
+      let context = await browser.newContext({ viewport: { width, height } });
+      await context.addCookies([{ name: 'gw_session', value: g.store.createSession(first, 600), url: g.base }]);
+      let page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await page.goto(`${g.base}/`);
+      const welcome = page.getByRole('dialog', { name: 'Welcome to your workspace' });
+      await welcome.waitFor();
+      await page.waitForTimeout(350); // the dialog's entry animation scales it for 160 ms
+      const box = await welcome.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5 && box.y >= 0 && box.y + box.height <= height + 0.5, `welcome at ${width}px is inside the screen: ${JSON.stringify(box)}`);
+      const got = await welcome.getByRole('button', { name: 'Got it' }).boundingBox();
+      assert.ok(got && got.y + got.height <= height + 0.5 && got.height >= 40, `Got it is visible and a touch target at ${width}px: ${JSON.stringify(got)}`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'no sideways scroll');
+      await page.mouse.click(width / 2, 5); // a stray tap above the sheet
+      assert.equal(await welcome.count(), 1, 'a tap outside does not dismiss the welcome');
+      await page.keyboard.press('Escape');
+      await welcome.waitFor({ state: 'detached' });
+      await context.close();
+
+      // Feedback: opened by the harness (window.open); must cover the bar and close the switcher panel.
+      context = await browser.newContext({ viewport: { width, height } });
+      await context.addCookies([{ name: 'gw_session', value: g.store.createSession(g.uid, 600), url: g.base }]);
+      page = await context.newPage();
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await page.goto(`${g.base}/`);
+      const trigger = page.getByRole('button', { name: /^Sandboxes, current:/ });
+      await trigger.click();
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+      const frame = await (async () => { for (let i = 0; i < 50; i++) { const f = page.frames().find((x) => x !== page.mainFrame()); if (f && await f.evaluate(() => Boolean(window.__gwOpenHooked)).catch(() => false)) return f; await page.waitForTimeout(100); } throw new Error('the workspace frame was never hooked'); })();
+      await frame.evaluate(() => window.open('/gw/feedback', '_blank'));
+      const feedback = page.getByRole('dialog', { name: 'Send feedback' });
+      await feedback.waitFor();
+      await page.waitForTimeout(350);
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false', 'the switcher panel closed when the form opened');
+      const fb = await feedback.boundingBox();
+      assert.ok(fb.x >= 0 && fb.x + fb.width <= width + 0.5 && Math.abs(fb.y + fb.height - height) < 1, `feedback at ${width}px is a sheet on the bottom edge: ${JSON.stringify(fb)}`);
+      const close = await feedback.getByRole('button', { name: 'Close' }).boundingBox();
+      assert.ok(close.width >= 40 && close.height >= 40, `the close button is a touch target: ${JSON.stringify(close)}`);
+      const covering = await page.evaluate(() => { const el = document.elementFromPoint(180, 20); return Boolean(el?.closest('[role=dialog]')) || el === document.querySelector('[role=dialog]')?.parentElement; });
+      assert.equal(covering, true, 'the overlay is above the bar');
+      await page.keyboard.press('Escape');
+      await feedback.waitFor({ state: 'detached' });
+      await context.close();
+      assert.deepEqual(errors, []);
+    }
+  } finally { g.close(); }
+});
