@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorNote } from '../controls.tsx';
 import type { BrowserState } from '../bridge.ts';
+import { DISMISS_POPUPS } from '../Modal.tsx';
 import styles from './Sandboxes.module.css';
 
 /** One sandbox as /gw/api/sandboxes lists it (gateway/src/server.js, sandboxView). */
@@ -55,7 +56,10 @@ export function Sandboxes({ onSwitched, onBrowserState }: { onSwitched: () => vo
     const onDown = (e: MouseEvent) => { if (root.current && !root.current.contains(e.target as Node)) close(); };
     addEventListener('keydown', onKey);
     addEventListener('mousedown', onDown);
-    return () => { removeEventListener('keydown', onKey); removeEventListener('mousedown', onDown); };
+    // A click inside the workspace frame never reaches this document, but it moves focus away (blur); the shell also says so when it opens a dialog.
+    addEventListener('blur', close);
+    addEventListener(DISMISS_POPUPS, close);
+    return () => { removeEventListener('keydown', onKey); removeEventListener('mousedown', onDown); removeEventListener('blur', close); removeEventListener(DISMISS_POPUPS, close); };
   }, [open, close]);
 
   if (!view) return null;

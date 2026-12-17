@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { DISMISS_POPUPS } from './Modal.tsx';
 import styles from './AccountMenu.module.css';
 
 /**
@@ -13,8 +14,11 @@ export function AccountMenu({ email, isAdmin, links = [] }: { email: string; isA
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     const onDown = (e: MouseEvent) => { if (root.current && !root.current.contains(e.target as Node)) setOpen(false); };
     addEventListener('keydown', onKey);
+    const shut = () => setOpen(false);
     addEventListener('mousedown', onDown);
-    return () => { removeEventListener('keydown', onKey); removeEventListener('mousedown', onDown); };
+    addEventListener('blur', shut); // focus moved into the workspace frame, whose clicks this document never sees
+    addEventListener(DISMISS_POPUPS, shut);
+    return () => { removeEventListener('keydown', onKey); removeEventListener('mousedown', onDown); removeEventListener('blur', shut); removeEventListener(DISMISS_POPUPS, shut); };
   }, [open]);
   return (
     <div className={styles.root} ref={root}>

@@ -3,7 +3,7 @@
 // kinds, photographed at desktop and phone width in light and dark.
 //   node tests/ui/tour.mjs OUTDIR [--only name,name] [--widths 1280,390] [--themes light,dark]
 // Pages are named: login signup forgot waitlist grid shell shell-panel admin-overview admin-users admin-invites admin-waitlist admin-feedback
-// admin-audit admin-policies feedback. Needs Playwright (tests/ui/browser.mjs); exits 0 with a message when it is not available.
+// admin-audit admin-policies feedback welcome feedback-dialog. Needs Playwright (tests/ui/browser.mjs); exits 0 with a message when it is not available.
 import { mkdirSync } from 'node:fs';
 import net from 'node:net';
 import { hashPassword } from '../../gateway/src/auth.js';
@@ -65,6 +65,8 @@ store.addAudit({ event: 'admin.grant', userId: 1, detail: { via: 'cli' } });
 store.addAudit({ event: 'sandbox.start', userId: 1, detail: { resumed: true, ms: 3200 } });
 store.addAudit({ event: 'sandbox.refused', userId: 2, detail: { reason: 'capacity' } });
 const session = store.createSession(boss, 3600);
+const newcomer = store.createUser('new@example.com', hashPassword(PW)); // never welcomed: the first page shows the welcome dialog
+const newSession = store.createSession(newcomer, 3600);
 
 const PAGES = [
   ['login', '/gw/login', false], ['signup', '/gw/signup', false], ['forgot', '/gw/forgot', false],
@@ -90,7 +92,23 @@ for (const theme of themes) for (const width of widths) {
       const trigger = page.getByRole('button', { name: /^Sandboxes, current:/ });
       if (await trigger.count()) { await trigger.click(); await page.waitForTimeout(300); await page.screenshot({ path: `${out}/shell-panel-${width}-${theme}.png` }); console.log(`${out}/shell-panel-${width}-${theme}.png`); }
     }
+    if (name === 'shell' && (!only || only.includes('feedback-dialog'))) {
+      // the harness opens its feedback form with window.open(); the shell shows it in a dialog
+      const frame = page.frames().find((f) => f !== page.mainFrame());
+      if (frame) { await frame.evaluate(() => window.open('/gw/feedback', '_blank')); await page.waitForTimeout(700); await page.screenshot({ path: `${out}/feedback-dialog-${width}-${theme}.png` }); console.log(`${out}/feedback-dialog-${width}-${theme}.png`); }
+    }
     await page.close();
+  }
+  if (!only || only.includes('welcome')) {
+    const fresh = await browser.newContext({ viewport: { width, height: 800 }, colorScheme: theme });
+    await fresh.addCookies([{ name: 'gw_session', value: newSession, url: base }]);
+    const page = await fresh.newPage();
+    page.on('pageerror', (e) => { errors++; console.error(`welcome: script error ${e}`); });
+    await page.goto(`${base}/`);
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: `${out}/welcome-${width}-${theme}.png` });
+    console.log(`${out}/welcome-${width}-${theme}.png`);
+    await page.close(); await fresh.close();
   }
   await context.close(); await anon.close();
 }
