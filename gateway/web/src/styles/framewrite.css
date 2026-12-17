@@ -1,0 +1,76 @@
+/*
+ * The Framewrite look on top of the design-platform tokens (docs/ui-refresh.md, "One theme").
+ *
+ * design-platform.css is synced from the harness and is not edited here. This sheet is loaded after it and re-points the
+ * `--dsw-alias-*` names that carry colour, so every page, and the harness shown in the workspace frame (curate.ts injects this same
+ * sheet there), takes the palette the marketing site and the app share: indigo accent, cool neutrals, Inter text.
+ * Values mirror vid2doc's marketing/src/styles/tokens.css and frontend/app/globals.css (--accent #5b4fe9, --ink, --line ...).
+ * Every text/background pairing below was checked for WCAG AA (4.5:1 for body text); see the table in docs/ui-refresh.md.
+ */
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-500.css';
+@import '@fontsource/inter/latin-600.css';
+@import '@fontsource/bricolage-grotesque/latin-600.css';
+@import '@fontsource/bricolage-grotesque/latin-700.css';
+
+:root {
+  --dsh-font-family-text-default: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --dsw-font-family: var(--dsh-font-family-text-default);
+  --gw-font-display: 'Bricolage Grotesque', var(--dsh-font-family-text-default);
+}
+body {
+  --dsw-font-family: var(--dsh-font-family-text, var(--dsh-font-family-text-default)), var(--dsh-font-family-text-default);
+
+  --dsw-alias-brand-primary: #5b4fe9;
+  --dsw-alias-label-primary-foreground: #ffffff;
+  --dsw-alias-button-primary-fill: #5b4fe9;
+  --dsw-alias-button-primary-hover: #4a3fd1;
+  --dsw-alias-state-business-primary: #5b4fe9; /* links and the focus ring: 5.6:1 on white */
+  --dsw-alias-state-business-tertiary: #eeecfc;
+
+  --dsw-alias-label-primary: #14131a; /* 18.2:1 */
+  --dsw-alias-label-secondary: #4b4a58; /* 8.6:1 */
+  --dsw-alias-label-tertiary: #6a6977; /* 5.4:1 */
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-bg-layer-1: #ffffff;
+  --dsw-alias-bg-layer-2: #fbfbfe;
+  --dsw-alias-border-l3: #e4e3ed;
+  --dsw-alias-border-l4: #d3d1e0;
+  --dsw-alias-interactive-bg-hover: rgba(91, 79, 233, 0.06);
+  --dsw-alias-interactive-bg-active: rgba(91, 79, 233, 0.12);
+  --dsw-alias-state-error-primary: #b3141f;
+  --dsw-alias-state-success-primary: #1f7a4d;
+  --dsw-alias-state-warn-primary: #9c631a;
+
+  --gw-accent-soft: #eeecfc;
+  --gw-accent-glow: 0 8px 24px rgba(91, 79, 233, 0.28);
+  --gw-surface-shade: #f1f0f7;
+  --gw-coral: #ff6b4a;
+}
+body[data-ds-dark-theme] {
+  --dsw-alias-brand-primary: #9c90ff;
+  --dsw-alias-label-primary-foreground: #14131a;
+  --dsw-alias-button-primary-fill: #9c90ff;
+  --dsw-alias-button-primary-hover: #b3a9ff;
+  --dsw-alias-state-business-primary: #9c90ff; /* 7.1:1 on the dark base */
+  --dsw-alias-state-business-tertiary: #28223d;
+
+  --dsw-alias-label-primary: #f4f3f8;
+  --dsw-alias-label-secondary: #c3c1d0;
+  --dsw-alias-label-tertiary: #a7a5b4; /* 7.8:1 */
+  --dsw-alias-bg-base: #121016;
+  --dsw-alias-bg-layer-1: #17151d;
+  --dsw-alias-bg-layer-2: #1c1a24;
+  --dsw-alias-border-l3: #322f3d;
+  --dsw-alias-border-l4: #433f52;
+  --dsw-alias-interactive-bg-hover: rgba(156, 144, 255, 0.1);
+  --dsw-alias-interactive-bg-active: rgba(156, 144, 255, 0.18);
+  --dsw-alias-state-error-primary: #ff7b84;
+  --dsw-alias-state-success-primary: #4fae7c;
+  --dsw-alias-state-warn-primary: #f0b45a;
+
+  --gw-accent-soft: #28223d;
+  --gw-accent-glow: 0 8px 24px rgba(156, 144, 255, 0.22);
+  --gw-surface-shade: #1c1a24;
+  --gw-coral: #ff8a6b;
+}

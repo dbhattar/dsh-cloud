@@ -11,6 +11,7 @@ import { SandboxGrid } from './pages/SandboxGrid.tsx';
 import { Shell } from './pages/Shell.tsx';
 import './styles/base.css';
 import './styles/design-platform.css';
+import './styles/framewrite.css';
 import './styles/global.css';
 
 // Same palette switch as the harness boot script: system preference toggles body[data-ds-dark-theme].

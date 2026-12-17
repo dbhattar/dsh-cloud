@@ -4,6 +4,7 @@ import { BrandWordmark } from '../BrandWordmark.tsx';
 import { syncBrowserState, type BrowserState, type Bridged } from '../bridge.ts';
 import { Button } from '../controls.tsx';
 import { curate } from '../curate.ts';
+import frameTheme from '../styles/framewrite.css?inline';
 import { FEEDBACK_CLOSE } from './Feedback.tsx';
 import type { Policy } from './welcome-text.ts';
 import { AccountMenu } from '../AccountMenu.tsx';
@@ -179,7 +180,7 @@ export function Shell({ email, src, workspaceName = 'Workspace' }: { email: stri
     // Curate every document the frame shows. This must come before the guard below: a frame's first real page can reuse the
     // window the frame started with (same origin), which already carries the marker, and would otherwise never be curated.
     // curate() is idempotent per document.
-    try { curate(win.document, { workspaceName, headline: 'What would you like to build?' }); } catch { /* the page is not ready or not ours: leave the harness as it is */ }
+    try { curate(win.document, { workspaceName, headline: 'What would you like to build?', css: frameTheme }); } catch { /* the page is not ready or not ours: leave the harness as it is */ }
     // The marker is on the window, and so is the wrapped open(): both survive a reused window, and a fresh one gets neither.
     if ((win as unknown as Record<string, unknown>)[HOOKED]) return;
     (win as unknown as Record<string, unknown>)[HOOKED] = true;

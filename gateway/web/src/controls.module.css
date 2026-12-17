@@ -17,7 +17,7 @@
 }
 .button:active:not(:disabled) { transform: translateY(0.5px); }
 .button:disabled { cursor: not-allowed; opacity: 0.4; }
-.primary { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
+.primary { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); box-shadow: 0 2px 10px color-mix(in srgb, var(--dsw-alias-button-primary-fill) 28%, transparent); }
 .outline { box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3); }
 .sm { height: 28px; font-size: 12px; padding: 0 10px; border-radius: var(--dsw-radius-sm); }
 

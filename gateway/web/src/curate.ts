@@ -13,7 +13,8 @@ const STYLE = `
 [class*="_buildVersion"], [class*="_previewBadge"] { display: none !important; }
 `;
 
-export interface Curation { workspaceName: string; headline: string }
+/** `css` is extra style for the harness page: the shell passes the Framewrite palette and font (styles/framewrite.css) so the app matches the bar around it. */
+export interface Curation { workspaceName: string; headline: string; css?: string }
 
 /** Rename what can be renamed in the current DOM; safe to call repeatedly (it only writes when something differs). */
 export function applyText(doc: Document, { workspaceName, headline }: Curation): void {
@@ -30,7 +31,7 @@ export function curate(doc: Document, options: Curation): void {
   if (!doc.head || !doc.body || doc.getElementById('gw-curation')) return;
   const style = doc.createElement('style');
   style.id = 'gw-curation';
-  style.textContent = STYLE;
+  style.textContent = STYLE + (options.css ?? '');
   doc.head.append(style);
   const run = () => applyText(doc, options);
   run();

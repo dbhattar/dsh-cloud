@@ -26,7 +26,7 @@ Started 2026-12-15. Scope chosen by the owner: every page the gateway serves (si
 
 ## Not done / not verified
 
-Steps 2 and 3. Real devices (the phone width is a 390 px Chrome viewport, not a phone). Keyboard-only use beyond what the existing tests cover. Screen-reader output. The harness's own pages inside the frame.
+Real devices (the phone width is a 390 px Chrome viewport, not a phone). Keyboard-only use beyond what the existing tests cover. Screen-reader output. The harness's own pages inside the frame.
 
 ## Welcome and feedback dialogs (2026-12-16)
 
@@ -36,3 +36,21 @@ Looked at in the tour (`--only shell,welcome,feedback-dialog`, 390 px and 1280 p
 - **Feedback** (the harness's feedback form, shown in a frame by the shell): its overlay had **no z-index**, so the switcher panel and the account menu were drawn **over** the form. It is now above the bar and its panels (z-index 50 like the other dialogs), a bottom sheet on a phone that follows the visible height (`dvh`, so the keyboard does not push it off), and its close button is 44 px there.
 - **A real bug found on the way:** the switcher panel, the usage panel and the account menu stayed open after a click inside the workspace frame, because that click never reaches the shell's document. They now close when the window loses focus (focus moved into the frame) and when the shell opens the feedback form (`DISMISS_POPUPS` event).
 - **Checked:** `tests/ui/layout.test.mjs` (a new test at 360 and 390 px: both dialogs inside the screen, Got it reachable and 40 px or more, a tap outside does not dismiss the welcome, Escape does, the feedback sheet on the bottom edge above the bar, the switcher closed when it opens, a touch-size close button); the panel-closing assertion fails when the dispatch is removed. **Not checked:** a real phone keyboard, real devices, screen readers.
+
+## One theme with vid2doc (2026-12-16)
+
+The workspace now uses the Framewrite look of the vid2doc marketing site and app: indigo accent, near-black ink, **Inter** for text and **Bricolage Grotesque** for headings and the wordmark ("Framewrite **Workspace**", the second word in the accent). The values live in one file, `gateway/web/src/styles/framewrite.css`, which overrides the design-platform tokens (`--dsw-alias-*`) on `body` and `body[data-ds-dark-theme]`; `design-platform.css` itself is not edited, so it can still be synced from the harness.
+
+| Token | Light | Dark |
+| --- | --- | --- |
+| Accent (buttons, links, selected) | #5b4fe9 (hover #4a3fd1, soft #eeecfc) | #9c90ff (hover #b3a9ff, soft #28223d) |
+| Page / cards | #fff / #fbfbfe | #121016 / #17151d, #1c1a24 |
+| Text, secondary, tertiary | #14131a, #4b4a58, #6a6977 | #f4f3f8, #c3c1d0, #a7a5b4 |
+| Lines | #e4e3ed, #d3d1e0 | #322f3d, #433f52 |
+| Error, success, warning | #b3141f, #1f7a4d, #9c631a | tuned for the dark ground |
+
+- **Contrast is a test** (`tests/gateway/theme-contrast.test.mjs`): body text 7:1 or more, every other text pair 4.5:1 or more (links on white 5.6:1, dark 7.1:1), in both themes. Checked to fail: a pale tertiary colour makes it fail.
+- **Fonts** come from `@fontsource/inter` and `@fontsource/bricolage-grotesque` (OFL-1.1, latin subset only, weights 400/500/600 and 600/700), bundled and served by the gateway, so no request goes to a font CDN.
+- **The harness in the workspace frame** gets the same palette and font: the shell passes the theme CSS (`framewrite.css?inline`) to `curate()`, which adds it to the frame's style element. `curate.ts` does not import CSS itself because the unit tests evaluate it as plain TypeScript.
+- **Checked:** `tests/ui/theme.test.mjs` in Chrome for Testing: the sign-in button is rgb(91,79,233) in light and rgb(156,144,255) in dark, Inter and Bricolage are actually loaded (`document.fonts.check`), and a stand-in harness page in the frame shows the accent and Inter after curation. The tour screenshots (login, grid, shell, admin, welcome; light and dark; 1280 and 390 px) were viewed.
+- **Not verified:** the real harness UI in the frame (the test uses a stand-in that reads the same tokens; harness parts that hard-code colours instead of tokens will keep theirs), real devices, screen readers.

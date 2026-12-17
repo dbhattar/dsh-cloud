@@ -10,7 +10,7 @@ export function BrandWordmark({ size = 24, className, collapseOnPhone }: BrandWo
   return (
     <span className={[className, collapseOnPhone ? 'gw-brand-collapse' : ''].filter(Boolean).join(' ') || undefined} style={{ display: 'inline-flex', alignItems: 'center', gap: Math.round(size / 3), lineHeight: 1 }}>
       <img src="/gw/assets/brand-icon.png" width={size} height={size} alt="" style={{ borderRadius: Math.round(size / 5) }} />
-      <span className="gw-brand-text" style={{ fontWeight: 600, fontSize: Math.round(size * 0.8), letterSpacing: '-0.01em' }}>Framewrite Workspace</span>
+      <span className="gw-brand-text" style={{ fontFamily: 'var(--gw-font-display)', fontWeight: 700, fontSize: Math.round(size * 0.8), letterSpacing: '-0.02em' }}>Framewrite <span style={{ fontWeight: 600, color: 'var(--dsw-alias-brand-primary)' }}>Workspace</span></span>
     </span>
   );
 }

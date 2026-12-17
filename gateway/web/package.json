@@ -10,6 +10,8 @@
     "sync-tokens": "sh scripts/sync-tokens.sh"
   },
   "dependencies": {
+    "@fontsource/bricolage-grotesque": "^5.3.2",
+    "@fontsource/inter": "^5.3.2",
     "clsx": "^2.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
