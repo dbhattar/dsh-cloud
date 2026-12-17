@@ -2,6 +2,8 @@
 
 Date: 2026-11-28. Branch `phase6/chat-delivery-spike`. This answers the main open question in [ideas-chat-channels.md](ideas-chat-channels.md). Nothing here is a feature; it is what was tried, with the files to repeat it.
 
+**Scope note (2026-12-16):** this research covers the harness (`dsh`) kind, with one sandbox per person. It says nothing about the ARTEX kind or about choosing among several sandboxes; for those, see [design-chat-channels.md](design-chat-channels.md#revision-2026-12-16-sms-several-sandboxes-two-kinds).
+
 **Environment:** Lima VM `dsh-linux` (Ubuntu, aarch64), Docker with gVisor (`runsc`), image `dsh-sandbox` built from harness `0.2.3-alpha.2` (commit `a7f7640`). **No real model was used**: a fake OpenAI-compatible server ([`spikes/chat-delivery/fake-llm.mjs`](../spikes/chat-delivery/fake-llm.mjs)) answers every request with `FAKE-REPLY: <last user text>`, and with a shell tool call when the text starts with `RUN: `. The sandbox was started with the production flags (read-only root, all capabilities dropped, 1 GiB, 256 pids, `/tmp` tmpfs, names through `--add-host`). Throwaway volumes and containers are all named `spk-*`; nothing touched the compose project or the owner's data.
 
 ## Answer in one paragraph

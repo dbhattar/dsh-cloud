@@ -124,6 +124,10 @@ Do not start building an ARTEX kind yet. First decide the policy questions in "T
 
 **Still to do for a working kind**: run the real image through the connector and this bridge (needs VM disk space), a dedicated key for the account password, how the running cap and the busy signal treat a long scan, per-person targets with verification (phase 6), and the policy decisions.
 
+## Driving ARTEX from a phone (read in source, 2026-12-16; nothing run)
+
+ARTEX has its own chat bridge (`docs/chat-bridge.md`, `chatbridge/`, `server/chatbridge*.go`): **Telegram only**, configured by an administrator in its UI, polling outward. It is not usable in our sandbox as it is (the strict egress proxy refuses the Telegram API, the bot token would sit on the user's volume, one bot per sandbox), and it has no SMS. The REST routes it uses are open to a client with the gateway's session token: list and create tasks, pause and resume (`/api/tasks/{id}/control`), the main-agent chat (`POST /api/chat`), pending approvals and their decision (`/api/intercept/pending`). The plan for using them from the gateway, and the risks of starting a scan by text, are in [design-chat-channels.md](design-chat-channels.md#4-artex-over-sms-what-is-different-and-dangerous).
+
 ## Not verified (after the spike)
 
 Behind the real gateway proxy (headers kept, Server-Sent Events and any WebSocket), a real task end to end (needs a model endpoint: our llm-proxy through `ARTEX_LLM_BASE_URL` was not run), memory and CPU under a real scan, nuclei templates and whether the tools need the internet, `nmap` and other raw-socket tools (do not work), whether the project is the owner's own or a third party's, the policy questions in "The question that comes before the architecture", and the 8.8 GB image's own contents and supply chain.
