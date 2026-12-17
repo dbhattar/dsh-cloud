@@ -123,7 +123,7 @@ The webhook `POST /gw/channel/<provider>/webhook` is the one new public route. G
 
 ### 9. Where this stops
 
-- **Creating, renaming and deleting sandboxes by text is not proposed.** That is the control plane (the scenario "chat on the dashboard"). Over SMS it is the worst use of a weak identity: a swapped SIM could delete someone's workspaces. SMS talks to sandboxes that exist; `LIST`, `USE` and `STATUS` are read or pin actions. A dashboard chat would share the command vocabulary (`LIST`, `USE`, a resolver for targets) but would be a signed-in browser feature with the grid API's owner checks, not a public channel; it is for a later design.
+- **Creating, renaming and deleting sandboxes by text is not proposed.** That is the control plane (the scenario "chat on the dashboard"). Over SMS it is the worst use of a weak identity: a swapped SIM could delete someone's workspaces. SMS talks to sandboxes that exist; `LIST`, `USE` and `STATUS` are read or pin actions. A dashboard chat would share the command vocabulary (`LIST`, `USE`, a resolver for targets) but would be a signed-in browser feature with the grid API's owner checks, not a public channel; it is designed in [design-dashboard-chat.md](design-dashboard-chat.md).
 - **Not verified:** everything in section 3 marked read or assumed. In particular, nothing was run against ARTEX; how a task's main-agent answer is read over HTTP is unconfirmed; the ARTEX approval routes were read by name only; no SMS provider was contacted; the effect of the running cap and the busy signal on a multi-hour ARTEX task started from a phone is reasoned, not measured.
 
 ### 10. Telegram as the channel (explored 2026-12-16)
