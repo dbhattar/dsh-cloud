@@ -1,5 +1,5 @@
 repo=https://github.com/dbhattar/deepseek-harness.git
-commit=a7f7640fba0c6a099d570dc869ebc288e8ad0585
+commit=b38e7552bd093d4c0d5ad8a9669252d024fde883
 dirty=no
-version=0.2.3-alpha.2
-source_hash=60bf85157b7e3e05232dfa8a31577983a4ec5fa5d396c8426f211dfa50b4c47e
+version=0.3.0-rc.4
+source_hash=dd6b9a18b2aac46a01d6dbba2b5432967ac7fd15ca6a950c6ebfff395573b895
