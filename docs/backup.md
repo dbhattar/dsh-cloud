@@ -39,7 +39,7 @@ Schedule it with cron or a systemd timer on the Docker host, for example `0 3 * 
 
 - every file against its sha256 and size in the manifest (catches truncation and bit rot),
 - each database opens, passes SQLite's `integrity_check`, and has the same row count in every table as when it was taken,
-- each archive extracts and holds the same number of files.
+- each archive extracts and holds the same number of entries: every non-directory entry counts (regular files, symlinks, fifos, hard-link names), the same way on both sides. Until 2026-12-18 the restored side counted regular files only, so a workspace holding one symlink failed the check (`dsh-ws-...: 2562 files after restore, 2563 in the backup`) and the deploy script stopped before changing anything; the backup itself was fine. Found on the first real deploy to the VPS; `tests/scripts/restore-count.test.mjs` covers it, and shows a real loss is still caught.
 
 It does not boot the stack from the restored data; the full round trip is covered by the `phase4/backup` test.
 

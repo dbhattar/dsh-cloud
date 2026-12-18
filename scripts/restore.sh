@@ -91,7 +91,9 @@ check_volume() { # archive
   scratch="dsh-restorecheck-$$-$name"
   docker volume create "$scratch" >/dev/null
   docker run --rm -i -v "$scratch:/v" "$IMG" tar xzf - -C /v < "$1"
-  got="$(docker run --rm -v "$scratch:/v:ro" "$IMG" sh -c 'find /v -type f | wc -l' | tr -d ' ')"
+  # Count what backup.sh counted: every non-directory entry of the archive (files, symlinks, fifos). `-type f` alone misses symlinks and
+  # fifos, so one symlink in a workspace made a good backup look damaged (2562 restored, 2563 in the archive) and stopped a deploy.
+  got="$(docker run --rm -v "$scratch:/v:ro" "$IMG" sh -c 'find /v ! -type d | wc -l' | tr -d ' ')"
   docker volume rm "$scratch" >/dev/null
   want="$(manifest_get "files.$name")"
   [ "$got" = "$want" ] || fail "$name: $got files after restore, $want in the backup"
