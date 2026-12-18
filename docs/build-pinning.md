@@ -6,8 +6,8 @@ Phase 4, task E3. What is pinned, how to move a pin, and what CI runs.
 
 | Input | Pinned how | Where |
 | --- | --- | --- |
-| Node base image of gateway, runner, llm-proxy, egress-proxy and the sandbox | exact version and digest: `node:24.23.0-slim@sha256:…` | each `Dockerfile` |
-| Harness build image | `node:24.23.0-bookworm@sha256:…` | `sandbox/harness.Dockerfile` |
+| Node base image of gateway, runner, llm-proxy, egress-proxy and the sandbox | exact version and digest: `node:24.24.0-slim@sha256:…` | each `Dockerfile` |
+| Harness build image | `node:24.24.0-bookworm@sha256:…` | `sandbox/harness.Dockerfile` |
 | Caddy | `caddy:2.11.9@sha256:…` | both compose files |
 | Backup helper image, restore test image, first-server smoke image | `node:24.22.3-slim@sha256:dc26ae92…`, **not** the Dockerfiles' digest and **not** moved by Dependabot (it reads Dockerfiles, not shell scripts); moved by hand, see below | `scripts/backup.sh`, `scripts/restore.sh`, `scripts/vps/setup.sh`, `tests/phase4/restore-ownership.test.mjs` |
 | The ARTEX base image of the ARTEX sandbox kind (`sandbox-artex/`, an unmodified third-party image, about 8.8 GB) | exact version and digest: `ghcr.io/baarai/artex:0.7.1@sha256:…`; PostgreSQL in it is Debian's own package, which follows the base image's release (15 on bookworm), like the other Debian packages | `sandbox-artex/Dockerfile` |
@@ -51,7 +51,7 @@ The lock pins **one commit** of the harness repository: `repo=`, `commit=`, `dir
 
 | Job | Runs | Time budget |
 | --- | --- | --- |
-| `unit` | builds the gateway pages (`npm ci && npm run build`), then `tests/run.sh unit` on Node 24.23.0 | 15 min |
+| `unit` | builds the gateway pages (`npm ci && npm run build`), then `tests/run.sh unit` on Node 24.24.0 | 15 min |
 | `checks` | pin check, harness lock well-formed and clean (`dirty=no`, `repo=`), `sh -n` on every script, `docker compose config` | 10 min |
 | `artex-image.yml` (own workflow, manual only) | `publish-images.sh --artex`: the one ARTEX image (public base pinned by digest in `sandbox-artex/Dockerfile`, no harness) pushed, one digest out; optional deploy of that line | 90 min, never run yet |
 | `images.yml` (own workflow, manual or `v*` tag) | harness from the locked commit, `build-harness.sh --locked`, `publish-images.sh`: five images pushed, digests out | 60 min, never run yet |

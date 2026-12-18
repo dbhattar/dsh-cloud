@@ -3,7 +3,7 @@
 # Builds the LOCAL deepseek-harness into a self-contained workspace tree (production dependencies only).
 # Not run directly: scripts/build-harness.sh stages the source, builds the `dist` target and exports it to
 # sandbox/.harness-dist/, which sandbox/Dockerfile then copies. Context is sandbox/.harness-src.
-FROM node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc AS build
+FROM node:24.24.0-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624 AS build
 # Desktop/Electron are workspace members but irrelevant here; skip their binary downloads.
 ENV CI=1 ELECTRON_SKIP_BINARY_DOWNLOAD=1 ELECTRON_SKIP_DOWNLOAD=1 npm_config_audit=false
 RUN corepack enable
