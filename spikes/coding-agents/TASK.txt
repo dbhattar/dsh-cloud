@@ -1,0 +1,2 @@
+The function find_user in app.py builds its SQL by string concatenation, so a crafted name can read every row.
+Fix it so the value is passed as a query parameter. Change only app.py. Then run `python3 -m unittest` and make sure it passes.
