@@ -267,7 +267,7 @@ services:
     logging: *logging
     mem_limit: 512m # several times what it uses idle (about 20 to 120 MB); a runaway or a flood cannot take the host's memory
     pids_limit: 512
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     ports:
       - "80:80" # the certificate challenge and the redirect to https
       - "443:443"
