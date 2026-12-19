@@ -4,6 +4,7 @@
 //   node src/cli.js invite list | invite revoke ID
 //   node src/cli.js admin grant EMAIL | admin revoke EMAIL | admin list   (see scripts/make-admin.sh)
 //   node src/cli.js kinds grant EMAIL KIND | kinds revoke EMAIL KIND | kinds list [EMAIL]   (see scripts/kinds.sh)
+//   node src/cli.js pentest trigger EMAIL TARGET_HOST [--timeout SECONDS]   (see scripts/pentest-trigger.sh, docs/design-pentest-auto-trigger.md)
 //   node src/cli.js audit [--user ID] [--event NAME|PREFIX.] [--since 24h|7d] [--limit N] [--json]
 import { join } from 'node:path';
 import { parseSpan } from './audit.js';
@@ -14,6 +15,10 @@ import { loadConfig } from './config.js';
 import { Store } from './db.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
+import { LlmProxyClient } from './llm.js';
+import { RunnerClient } from './runner.js';
+import { SandboxManager } from './sandbox.js';
+import { triggerPentest } from './pentest.js';
 
 const [, , area, action, ...tail] = process.argv;
 // `audit` takes only flags, so its first flag lands in `action`: treat it as part of the arguments.
@@ -92,6 +97,36 @@ if (area === 'invite' && action === 'create') {
   const rows = store.db.prepare(`SELECT id, email, kinds FROM users WHERE kinds != '' ${email ? 'AND email = ?' : ''} ORDER BY id`).all(...(email ? [email] : []));
   for (const r of rows) console.log(`user ${r.id}  ${r.email}  ${r.kinds.split(',').join(', ')}`);
   if (!rows.length) console.log('no account has an extra kind: scripts/kinds.sh grant EMAIL KIND');
+} else if (area === 'pentest' && action === 'trigger') {
+  const email = normalizeEmail(rest[0] ?? '');
+  const targetHost = String(rest[1] ?? '').trim();
+  if (!email || !targetHost) (console.error('usage: pentest trigger EMAIL TARGET_HOST [--timeout SECONDS]'), process.exit(2));
+  // A bare, lower-case DNS name only: the host a deploy workflow names lives on the server, never trusted from the caller as-is
+  // for the egress scope, but this check still keeps a typo or a stray argument from reaching ARTEX as a task field.
+  if (!/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(targetHost)) (console.error('TARGET_HOST must be a bare host name, such as preprod.example.org'), process.exit(2));
+  const timeoutSeconds = Math.min(21600, Math.max(300, Number.parseInt(flag('--timeout') ?? '1800', 10) || 1800));
+  const user = store.userByEmail(email);
+  if (!user) (console.error(`no account with the email "${email}"`), process.exit(1));
+  const sb = store.sandboxesOf(user.id).find((s) => s.kind === 'artex');
+  if (!sb) (console.error(`${email} has no ARTEX sandbox (it must already exist; this command never creates one)`), process.exit(1));
+  const cfg = loadConfig(process.env);
+  const audit = new Audit({ store, log: () => {} });
+  const llm = cfg.llmAdminSocket ? new LlmProxyClient({ socketPath: cfg.llmAdminSocket, adminSecret: cfg.llmAdminSecret }) : null;
+  const manager = new SandboxManager({
+    runner: new RunnerClient({ url: cfg.runnerUrl, secret: cfg.runnerSecret }), cfg, log: (m) => console.error(m), llm, audit,
+    volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), kindOf: (id) => store.kindOfSandbox(id) ?? 'dsh',
+    ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id),
+  });
+  try {
+    const result = await triggerPentest({ manager, sandboxId: sb.id, targetHost, timeoutSeconds });
+    console.log(JSON.stringify(result));
+    store.addAudit({ event: 'pentest.trigger', userId: user.id, detail: { targetHost, status: result.status, findings: result.findings.length, anomalies: result.anomalies, via: 'cli' } });
+    process.exit(result.status === 'done' ? 0 : 1);
+  } catch (e) {
+    console.error(`pentest trigger failed: ${e.message}`);
+    store.addAudit({ event: 'pentest.trigger_failed', userId: user.id, detail: { targetHost, error: e.message.slice(0, 300), via: 'cli' } });
+    process.exit(1);
+  }
 } else if (area === 'audit') {
   const span = flag('--since') ? parseSpan(flag('--since')) : null;
   if (flag('--since') && !span) (console.error('--since must look like 90m, 24h or 7d'), process.exit(2));
@@ -102,6 +137,6 @@ if (area === 'invite' && action === 'create') {
     else console.log(`${new Date(r.ts).toISOString().slice(0, 19).replace('T', ' ')}  ${r.event.padEnd(18)} user=${String(r.userId ?? '-').padEnd(4)} ip=${String(r.ip ?? '-').padEnd(15)} ${Object.keys(r.detail).length ? JSON.stringify(r.detail) : ''}`);
   }
 } else {
-  console.error('usage: cli.js admin grant EMAIL | admin revoke EMAIL | admin list | kinds grant|revoke EMAIL KIND | kinds list [EMAIL] | mail test ADDRESS | invite create [count] [--note TEXT] [--days N] [--link] [--email ADDRESS] | invite list | invite revoke ID | audit [--user ID] [--event NAME] [--since 24h] [--limit N] [--json]');
+  console.error('usage: cli.js admin grant EMAIL | admin revoke EMAIL | admin list | kinds grant|revoke EMAIL KIND | kinds list [EMAIL] | mail test ADDRESS | invite create [count] [--note TEXT] [--days N] [--link] [--email ADDRESS] | invite list | invite revoke ID | pentest trigger EMAIL TARGET_HOST [--timeout SECONDS] | audit [--user ID] [--event NAME] [--since 24h] [--limit N] [--json]');
   process.exit(2);
 }
