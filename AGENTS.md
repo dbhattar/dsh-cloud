@@ -33,6 +33,7 @@ These apply to every change, however small. They exist because each one was lear
 - Where it goes: a design decision or feature in its phase plan (`docs/plan-phase-N.md`) or a short `docs/<topic>.md`; research or a spike in `docs/research-<topic>.md`; operations in the topic's own doc (`docs/backup.md`, `docs/build-pinning.md`, `docs/lima-setup.md`). Update the component README (`gateway/`, `runner/`, `llm-proxy/`, ...) when its behaviour or settings change, and `tests/README.md` when you add a suite.
 - Write what is true and say what was checked. Separate "verified" from "read in source" from "assumed", record the environment (runtime, architecture, versions), and list known gaps. Do not leave a stale statement behind: search the docs for the old claim and fix it.
 - Link related documents to each other and check that every relative link resolves.
+- Write any diagram in Mermaid (a fenced ```mermaid block), not ASCII art or an image, so it renders and diffs as text; `docs/plan.md` is the style precedent (`flowchart` direction, `subgraph` blocks, `<br/>` for line breaks in labels). Keep labels free of apostrophes, curly braces and HTML entities (`&lt;`, `&gt;`) when combined with `<br/>` — some SVG exporters (seen with mermaid.live) turn that combination into malformed XML; write `ID` instead of `<id>`, drop quote marks, and avoid literal `{}` in label text.
 
 ### 4. Turn routine tasks into scripts.
 
