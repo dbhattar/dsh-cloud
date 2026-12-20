@@ -16,6 +16,8 @@
 #   user       a deploy user (default dsh) in the docker group, its authorised key, and /opt/dsh-cloud
 #   deploy     ONLY with --deploy-key-file: the CI deploy key, authorised for that user with `restrict,command="/opt/dsh-cloud/scripts/vps/deploy.sh"`,
 #              so CI can run the deploy script and nothing else (docs/deploy-pipeline.md)
+#   pentest    ONLY with --pentest-key-file: the key of the automatic ARTEX scan trigger, authorised with `restrict,command="/opt/dsh-cloud/scripts/vps/pentest.sh"`,
+#              so a caller's CI can start the one configured scan and nothing else (docs/design-pentest-auto-trigger.md)
 #   ssh        ONLY with --harden-ssh: no password logins, no root login (validated with sshd -t first)
 #   env        a new .env (mode 600) with generated secrets, DOMAIN, PUBLIC_URL and the production Caddy file; never overwrites one
 #   verify     runsc is registered and a container under it really runs on gVisor's kernel; the firewall; what is listening
@@ -28,6 +30,7 @@
 #   --env-file FILE        where the env phase writes (default: .env in the repository)
 #   --upstream-key-file F  file holding the model provider key (otherwise the UPSTREAM_API_KEY environment variable, or a hidden prompt)
 #   --deploy-key-file F    the CI deploy PUBLIC key (exactly one, no options in front): enables the deploy phase. Use a key of its own, not your login key
+#   --pentest-key-file F   the scan-trigger PUBLIC key (exactly one, no options in front): enables the pentest phase. Not the deploy key, not your login key
 #   --image-prefix P       where the images live, e.g. ghcr.io/owner/dsh-cloud: written to .env as DSH_IMAGE_PREFIX (deploy.sh accepts only this project's images)
 #   --backup-recipient K   the age public key backups are encrypted to: written to .env as DSH_BACKUP_RECIPIENT (deploy.sh backs up before it deploys)
 #   --harden-ssh           enable the ssh phase
@@ -41,7 +44,7 @@
 # command line or printed; the provider key is read from a file, the environment or a hidden prompt.
 set -eu
 
-PHASES="preflight packages docker gvisor daemon firewall upgrades user deploy ssh env verify"
+PHASES="preflight packages docker gvisor daemon firewall upgrades user deploy pentest ssh env verify"
 DOMAIN=""
 DEPLOY_USER="dsh"
 SSH_KEY_FILE=""
@@ -49,6 +52,7 @@ DOCKER_POOL="10.200.0.0/14"
 ENV_FILE=""
 UPSTREAM_KEY_FILE=""
 DEPLOY_KEY_FILE=""
+PENTEST_KEY_FILE=""
 IMAGE_PREFIX=""
 BACKUP_RECIPIENT=""
 HARDEN_SSH=0
@@ -81,6 +85,7 @@ while [ $# -gt 0 ]; do
     --env-file) need_arg "$@"; ENV_FILE="$2"; shift ;;
     --upstream-key-file) need_arg "$@"; UPSTREAM_KEY_FILE="$2"; shift ;;
     --deploy-key-file) need_arg "$@"; DEPLOY_KEY_FILE="$2"; shift ;;
+    --pentest-key-file) need_arg "$@"; PENTEST_KEY_FILE="$2"; shift ;;
     --image-prefix) need_arg "$@"; IMAGE_PREFIX="$2"; shift ;;
     --backup-recipient) need_arg "$@"; BACKUP_RECIPIENT="$2"; shift ;;
     --harden-ssh) HARDEN_SSH=1 ;;
@@ -341,37 +346,54 @@ phase_user() {
   run install -d -m 0755 -o "$DEPLOY_USER" -g "$DEPLOY_USER" /opt/dsh-cloud
 }
 
+# authorise_forced_key FILE OPTION SCRIPT LABEL: one public key from FILE, authorised for the deploy user as restrict,command="SCRIPT" KEY, once.
+authorise_forced_key() {
+  keyfile="$1"; opt="$2"; script="$3"; label="$4"
+  [ -r "$keyfile" ] || die "cannot read $opt $keyfile"
+  if grep -q 'PRIVATE KEY' "$keyfile"; then die "$keyfile holds a PRIVATE key. Give the .pub file; the private key goes only into the CI secret"; fi
+  keys="$(grep -Ev '^[[:space:]]*(#|$)' "$keyfile" || true)"
+  [ "$(printf '%s\n' "$keys" | grep -c .)" = 1 ] || die "$opt must hold exactly one public key: a key that gets a forced command has one purpose"
+  printf '%s\n' "$keys" | grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-ssh-ed25519@openssh.com) [A-Za-z0-9+/=]+( .*)?$' || die "$keyfile is not a bare public key (a key type, the key, an optional comment: no options in front, this script adds the restrictions)"
+  blob="$(printf '%s' "$keys" | awk '{print $2}')"
+  line="restrict,command=\"$script\" $keys"
+  home="$(p "/home/$DEPLOY_USER")"; authf="$home/.ssh/authorized_keys"
+  # The same key anywhere in the file with another command, or none (say, also given as the login key or the other CI key), would make the restriction pointless.
+  if [ -f "$authf" ] && grep -F "$blob" "$authf" | grep -vxF "$line" | grep -q .; then
+    die "that key is already authorised in $authf without the forced command $script (for example as --ssh-key-file or as the other CI key). Use a separate key for each purpose, and remove the other line"
+  fi
+  if [ -f "$authf" ] && grep -qxF "$line" "$authf"; then
+    note "the $label key is already authorised with the forced command"
+  elif [ "$DRY" = 1 ]; then
+    note "would authorise the $label key for $DEPLOY_USER with: restrict,command=\"$script\""
+  else
+    mkdir -p "$home/.ssh"; chmod 700 "$home/.ssh"; touch "$authf"; printf '%s\n' "$line" >> "$authf"; chmod 600 "$authf"
+    [ -n "$ROOT" ] || chown -R "$DEPLOY_USER:$DEPLOY_USER" "$home/.ssh"
+    note "authorised the $label key for $DEPLOY_USER; it can run $script and nothing else (no shell, no forwarding)"
+  fi
+}
+
 phase_deploy() {
   say "deploy (the CI key, with a forced command)"
   if [ -z "$DEPLOY_KEY_FILE" ]; then
     note "no --deploy-key-file: deployments stay by hand (docs/deploy-first-vps.md). Give a CI public key to turn on docs/deploy-pipeline.md"
     return 0
   fi
-  [ -r "$DEPLOY_KEY_FILE" ] || die "cannot read --deploy-key-file $DEPLOY_KEY_FILE"
-  if grep -q 'PRIVATE KEY' "$DEPLOY_KEY_FILE"; then die "$DEPLOY_KEY_FILE holds a PRIVATE key. Give the .pub file; the private key goes only into the GitHub Environment secret"; fi
-  keys="$(grep -Ev '^[[:space:]]*(#|$)' "$DEPLOY_KEY_FILE" || true)"
-  [ "$(printf '%s\n' "$keys" | grep -c .)" = 1 ] || die "--deploy-key-file must hold exactly one public key: a key that gets a forced command has one purpose"
-  printf '%s\n' "$keys" | grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9]+|sk-ssh-ed25519@openssh.com) [A-Za-z0-9+/=]+( .*)?$' || die "$DEPLOY_KEY_FILE is not a bare public key (a key type, the key, an optional comment: no options in front, this script adds the restrictions)"
-  blob="$(printf '%s' "$keys" | awk '{print $2}')"
-  line="restrict,command=\"/opt/dsh-cloud/scripts/vps/deploy.sh\" $keys"
-  home="$(p "/home/$DEPLOY_USER")"; authf="$home/.ssh/authorized_keys"
-  # The same key anywhere in the file without the restriction (say, also given as the login key) would make the restriction pointless.
-  if [ -f "$authf" ] && grep -F "$blob" "$authf" | grep -vxF "$line" | grep -q .; then
-    die "that key is already authorised in $authf without the forced command (for example as --ssh-key-file). Use a separate key for CI, and remove the unrestricted line"
-  fi
-  if [ -f "$authf" ] && grep -qxF "$line" "$authf"; then
-    note "the CI key is already authorised with the forced command"
-  elif [ "$DRY" = 1 ]; then
-    note "would authorise the CI key for $DEPLOY_USER with: restrict,command=\"/opt/dsh-cloud/scripts/vps/deploy.sh\""
-  else
-    mkdir -p "$home/.ssh"; chmod 700 "$home/.ssh"; touch "$authf"; printf '%s\n' "$line" >> "$authf"; chmod 600 "$authf"
-    [ -n "$ROOT" ] || chown -R "$DEPLOY_USER:$DEPLOY_USER" "$home/.ssh"
-    note "authorised the CI key for $DEPLOY_USER; it can run /opt/dsh-cloud/scripts/vps/deploy.sh and nothing else (no shell, no forwarding)"
-  fi
+  authorise_forced_key "$DEPLOY_KEY_FILE" --deploy-key-file /opt/dsh-cloud/scripts/vps/deploy.sh CI
   warn "$DEPLOY_USER is in the docker group (root-equivalent): the forced command and the checks in deploy.sh are what limit this key. Keep its PRIVATE half only in the GitHub Environment secret DEPLOY_SSH_KEY."
   hostkey="$(p /etc/ssh/ssh_host_ed25519_key.pub)"
   if [ -r "$hostkey" ] && have ssh-keygen; then note "this server's SSH host key fingerprint, to compare with what ssh-keyscan shows before you save DEPLOY_KNOWN_HOSTS: $(ssh-keygen -lf "$hostkey" 2>/dev/null | awk '{print $2}')"; fi
   note "GitHub Environment 'production': secret DEPLOY_SSH_KEY; variables DEPLOY_HOST, DEPLOY_USER=$DEPLOY_USER, DEPLOY_DOMAIN, DEPLOY_KNOWN_HOSTS (docs/deploy-pipeline.md)"
+}
+
+phase_pentest() {
+  say "pentest (the scan-trigger key, with a forced command)"
+  if [ -z "$PENTEST_KEY_FILE" ]; then
+    note "no --pentest-key-file: the automatic ARTEX scan trigger stays off. Give it a public key of its own to turn on docs/design-pentest-auto-trigger.md"
+    return 0
+  fi
+  authorise_forced_key "$PENTEST_KEY_FILE" --pentest-key-file /opt/dsh-cloud/scripts/vps/pentest.sh pentest
+  warn "$DEPLOY_USER is in the docker group (root-equivalent): the forced command and the exact-word check in pentest.sh are what limit this key. Keep its PRIVATE half only in the calling repository's CI secret."
+  note "still to do by hand: set PENTEST_ACCOUNT_EMAIL and PENTEST_TARGET_HOST in $ENV_FILE (the account needs an artex sandbox already); the caller can then run: ssh $DEPLOY_USER@HOST pentest"
 }
 
 phase_ssh() {

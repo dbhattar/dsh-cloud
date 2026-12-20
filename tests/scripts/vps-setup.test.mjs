@@ -306,6 +306,61 @@ test('deploy: a dry run shows what would be authorised and writes nothing', () =
   assert.ok(!existsSync(w.at('home/dsh/.ssh/authorized_keys')));
 });
 
+// ---- the scan-trigger key (docs/design-pentest-auto-trigger.md) ----
+const PT_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPENTESTEXAMPLEKEY0123456789abcdefghij pentest-trigger';
+const PT_FORCED = 'restrict,command="/opt/dsh-cloud/scripts/vps/pentest.sh"';
+
+test('pentest: without --pentest-key-file nothing is authorised and the phase says the trigger stays off', () => {
+  const w = world();
+  const r = w.run(['--only', 'pentest']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /no --pentest-key-file/);
+  assert.ok(!existsSync(w.at('home/dsh/.ssh/authorized_keys')));
+});
+
+test('pentest: the key is authorised with pentest.sh as its only command and restrict, once, mode 600, next to the deploy key', () => {
+  const w = world();
+  const ci = join(w.root, 'ci.pub'); writeFileSync(ci, CI_KEY + '\n');
+  const key = join(w.root, 'pt.pub'); writeFileSync(key, `# scan trigger\n${PT_KEY}\n`);
+  assert.equal(w.run(['--only', 'deploy', '--deploy-key-file', ci]).status, 0);
+  assert.equal(w.run(['--only', 'pentest', '--pentest-key-file', key]).status, 0);
+  assert.equal(w.run(['--only', 'pentest', '--pentest-key-file', key]).status, 0, 'again');
+  const lines = w.read('home/dsh/.ssh/authorized_keys').split('\n').filter(Boolean);
+  assert.deepEqual(lines, [`${FORCED} ${CI_KEY}`, `${PT_FORCED} ${PT_KEY}`]);
+  assert.equal(statSync(w.at('home/dsh/.ssh/authorized_keys')).mode & 0o777, 0o600);
+  const r = w.run(['--only', 'pentest', '--pentest-key-file', key]);
+  assert.match(r.stdout, /already authorised with the forced command/);
+  assert.match(r.stdout, /PENTEST_ACCOUNT_EMAIL/);
+  assert.match(r.stderr, /root-equivalent/);
+});
+
+test('pentest: a private key, several keys, options in front, junk, a missing file, the login key and the deploy key reused are all refused', () => {
+  const w = world();
+  const f = (name, text) => { const p2 = join(w.root, name); writeFileSync(p2, text); return p2; };
+  const refuse = (file, re, what) => { const r = w.run(['--only', 'pentest', '--pentest-key-file', file]); assert.notEqual(r.status, 0, what); assert.match(r.stderr, re, what); };
+  refuse(f('priv', '-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n-----END OPENSSH PRIVATE KEY-----\n'), /PRIVATE key/, 'private key');
+  refuse(f('two', `${PT_KEY}\n${PT_KEY.replace('PENTEST', 'OTHER')}\n`), /exactly one public key/, 'two keys');
+  refuse(f('opts', `command="/bin/sh" ${PT_KEY}\n`), /not a bare public key/, 'options in front');
+  refuse(f('junk', 'hello world\n'), /not a bare public key/, 'junk');
+  refuse(join(w.root, 'missing'), /cannot read/, 'missing file');
+  const login = f('login.pub', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILOGINEXAMPLEKEY0123456789abcdefghijkl me@laptop\n');
+  assert.equal(w.run(['--only', 'user', '--ssh-key-file', login]).status, 0);
+  refuse(login, /already authorised .* without the forced command/, 'the login key reused');
+  const ci = f('ci.pub', CI_KEY + '\n');
+  assert.equal(w.run(['--only', 'deploy', '--deploy-key-file', ci]).status, 0);
+  refuse(ci, /already authorised .* without the forced command/, 'the deploy key reused: it would be able to run pentest.sh too, and the other way round');
+  assert.ok(!w.read('home/dsh/.ssh/authorized_keys').includes('pentest.sh'), 'nothing for pentest.sh was written');
+});
+
+test('pentest: a dry run shows what would be authorised and writes nothing', () => {
+  const w = world();
+  const key = join(w.root, 'pt.pub'); writeFileSync(key, PT_KEY + '\n');
+  const r = w.run(['--dry-run', '--only', 'pentest', '--pentest-key-file', key]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /would authorise the pentest key/);
+  assert.ok(!existsSync(w.at('home/dsh/.ssh/authorized_keys')));
+});
+
 test('env: --image-prefix and --backup-recipient go into a new .env; an existing .env gets only the one it lacks and no value is ever changed', () => {
   const w = world();
   const envFile = join(w.root, 'dsh.env');
