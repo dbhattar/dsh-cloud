@@ -30,6 +30,8 @@ case "$1" in
   info) [ "\${STUB_DOCKER_DOWN:-}" = 1 ] && exit 1
         case "$*" in *--format*) if [ "\${STUB_NO_RUNSC:-}" = 1 ]; then echo "runc"; else echo "runc runsc"; fi ;; esac; exit 0 ;;
   pull) [ "\${STUB_ARTEX_PULL_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
+  image) [ "$2" = ls ] && [ -f "\${STUB_IMAGES:-/nonexistent}" ] && cat "$STUB_IMAGES"; exit 0 ;;
+  rmi) case " \${STUB_RMI_FAIL:-} " in *" $2 "*) exit 1 ;; esac; touch "$STUB_FREED"; exit 0 ;;
   volume) if [ "$2" = inspect ]; then [ "\${STUB_HAS_DATA:-}" = 1 ] && exit 0; exit 1; fi; exit 0 ;;
   compose) case "$*" in
     *" pull") [ "\${STUB_PULL_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
@@ -159,7 +161,7 @@ test('an update: backup first, the five lines replaced (everything else in .env 
   const curl = w.called().filter((c) => c.startsWith('curl '));
   assert.ok(curl.length > 0 && curl.every((c) => c.includes('--resolve cloud.example.com:443:127.0.0.1') && c.includes('https://cloud.example.com/gw/healthz')));
   assert.ok(!w.called().some((c) => /(^| )(-k|--insecure)( |$)/.test(c)), 'the certificate is verified');
-  assert.ok(!/docker (compose )?build/.test(w.called().join('\n')), 'nothing is built');
+  assert.ok(!/docker (compose )?build( |$)/.test(w.called().join('\n')), 'nothing is built');
   for (const secret of ['sk-super-secret-provider-key', '0123456789abcdef0123456789abcdef', 'fedcba9876543210']) assert.ok(!(r.stdout + r.stderr).includes(secret), 'no secret in the output');
   assert.ok(existsSync(join(w.root, '.deploy', 'log')) && readFileSync(join(w.root, '.deploy', 'log'), 'utf8').includes('release'));
   assert.ok(!existsSync(join(w.root, '.deploy', 'lock')), 'the lock is released');
@@ -282,7 +284,7 @@ test('the script never sources .env, never evaluates input, never builds, and ne
   const src = readFileSync(SCRIPT, 'utf8').split('\n').filter((l) => !l.trim().startsWith('#')).map((l) => l.replace(/\s#.*$/, '')).join('\n'); // code only: no whole-line or trailing comments
   assert.doesNotMatch(src, /(^|\s)(\.|source)\s+["$]?(\$ENV_FILE|\.env)/, 'never sources .env');
   assert.doesNotMatch(src, /\beval\b/);
-  assert.doesNotMatch(src, /docker (compose )?build|--build/);
+  assert.doesNotMatch(src, /docker (compose )?build( |$)|--build/);
   assert.doesNotMatch(src, /(^|\s)(-k|--insecure)(\s|$)/);
   assert.doesNotMatch(src, /\bcat\b.*\$ENV_FILE|\bcat "\$ENV_FILE"/, 'never prints .env');
 });
@@ -484,7 +486,7 @@ test('not enough free disk refuses first, with the numbers and the safe commands
     const r = w.run(verb, { input, extraEnv: { [key]: huge } });
     assert.equal(r.status, 3, `${verb}: ${r.stdout}${r.stderr}`);
     assert.match(r.stderr, /only \d+ MB free on \/.*needs 999999999 MB/);
-    assert.match(r.stderr, /docker image prune -a -f is safe; never prune volumes/);
+    assert.match(r.stderr, /never prune volumes, they hold people's files; docker image prune -a -f would also remove the previous release and the ARTEX image/);
     assert.equal(w.env(), before, `${verb}: .env untouched`);
     assert.ok(!existsSync(join(w.root, '.deploy', 'env.last-good')), `${verb}: not even the copy was made`);
     assert.ok(!w.called().some((c) => /pull|compose|backup/.test(c)), `${verb}: no pull, no up, no backup`);
@@ -493,6 +495,59 @@ test('not enough free disk refuses first, with the numbers and the safe commands
   const r = w.run('rollback', { extraEnv: { DEPLOY_ROLLBACK_MIN_FREE_MB: huge } });
   assert.equal(r.status, 3, r.stderr); assert.match(r.stderr, /MB free/);
   assert.equal(world().run('deploy', { input: NEW, extraEnv: { DEPLOY_MIN_FREE_MB: '0' } }).status, 0);
+});
+
+// ---- a short disk: the script frees what only this project no longer needs, then looks again ----
+const ARTEX_IMG = `${PREFIX}-sandbox-artex@sha256:${'e'.repeat(64)}`;
+const refsOf = (rel) => rel.split('\n').filter(Boolean).map((l) => l.replace(/^[A-Z_]+=/, ''));
+const FOREIGN = `ghcr.io/other/app@sha256:${'f'.repeat(64)}`;
+/** A world whose df reports 1000 MB free until an image has been removed (then 9000), and whose docker lists the given images. */
+function shortWorld(images) {
+  const w = world({ env: BASE_ENV(OLD, `ARTEX_SANDBOX_IMAGE=${ARTEX_IMG}\n`) });
+  mkdirSync(join(w.root, '.deploy'), { recursive: true });
+  writeFileSync(join(w.root, '.deploy', 'previous.env'), release('d'));
+  const freed = join(w.root, 'freed'), list = join(w.root, 'images');
+  writeFileSync(list, images.join('\n') + '\n');
+  writeFileSync(join(w.root, '_bin', 'df'), `#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\nif [ -f "${freed}" ]; then echo "/dev/x 99999999 1 9437184 1% /"; else echo "/dev/x 99999999 1 1024000 99% /"; fi\n`);
+  chmodSync(join(w.root, '_bin', 'df'), 0o755);
+  const extra = { DEPLOY_MIN_FREE_MB: '5000', STUB_IMAGES: list, STUB_FREED: freed };
+  return { w, extra, removed: () => w.called().filter((c) => c.startsWith('docker rmi ')).map((c) => c.slice('docker rmi '.length)) };
+}
+
+test('a short disk: only this project\'s images that no release, no saved release and not the ARTEX image need are removed, then the deploy goes on', () => {
+  const c = release('c');
+  const { w, extra, removed } = shortWorld([...refsOf(OLD), ...refsOf(release('d')), ...refsOf(c), ARTEX_IMG, FOREIGN]);
+  const r = w.run('deploy', { input: NEW, extraEnv: extra });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(removed().sort(), refsOf(c).sort(), 'exactly the images no release needs; not the running or previous release, not the ARTEX image, not anything of another project');
+  assert.match(r.stdout, /removing this project's old unused images and the build cache first \(volumes are never touched\)/);
+  assert.match(r.stdout, /enough room now/);
+  assert.ok(w.called().some((x) => /^docker builder prune -f/.test(x)), 'the build cache is cleared too');
+  assert.ok(!w.called().some((x) => /volume (prune|rm)|system prune|image prune|rmi .*-f/.test(x)), 'never a volume, never a blanket prune, never a forced removal');
+  assert.ok(!existsSync(join(w.root, '.deploy', `keep.${'x'}`)) && !readdirSync(join(w.root, '.deploy')).some((f) => f.startsWith('keep.')), 'the scratch list is removed');
+});
+
+test('a short disk that frees nothing still refuses with nothing changed; DEPLOY_AUTO_PRUNE=0 removes nothing at all; an image a container uses is left alone', () => {
+  const c = release('c');
+  const stuck = shortWorld([...refsOf(OLD), ...refsOf(c)]);
+  const before = stuck.w.env();
+  const r = stuck.w.run('deploy', { input: NEW, extraEnv: { ...stuck.extra, STUB_RMI_FAIL: refsOf(c).join(' ') } });
+  assert.equal(r.status, 3, r.stdout + r.stderr); assert.match(r.stderr, /only 1000 MB free on \/.*needs 5000 MB/);
+  assert.equal(stuck.w.env(), before, '.env untouched');
+  assert.ok(!stuck.w.called().some((x) => /pull|compose|backup/.test(x)), 'nothing pulled or started');
+  const off = shortWorld([...refsOf(OLD), ...refsOf(c)]);
+  const r0 = off.w.run('deploy', { input: NEW, extraEnv: { ...off.extra, DEPLOY_AUTO_PRUNE: '0' } });
+  assert.equal(r0.status, 3, r0.stderr); assert.deepEqual(off.removed(), []); assert.ok(!off.w.called().some((x) => /builder prune/.test(x)));
+});
+
+test('a short disk with no saved release to compare against removes no image (it cannot tell which are needed)', () => {
+  const w = world({ env: BASE_ENV() }); // no image lines anywhere, no .deploy
+  const list = join(w.root, 'images'), freed = join(w.root, 'freed');
+  writeFileSync(list, refsOf(release('c')).join('\n') + '\n');
+  writeFileSync(join(w.root, '_bin', 'df'), '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 99999999 1 1024000 99% /"\n'); chmodSync(join(w.root, '_bin', 'df'), 0o755);
+  const r = w.run('deploy', { input: NEW, extraEnv: { DEPLOY_MIN_FREE_MB: '5000', STUB_IMAGES: list, STUB_FREED: freed } });
+  assert.equal(r.status, 3, r.stderr); assert.match(r.stdout, /no saved release found, so no old image was removed/);
+  assert.ok(!w.called().some((x) => /^docker rmi/.test(x)));
 });
 
 test('the ARTEX image wants more room than a release by default (it is about 9 GB), and the thresholds are the documented ones', () => {

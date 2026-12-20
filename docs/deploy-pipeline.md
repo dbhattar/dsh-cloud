@@ -133,12 +133,27 @@ The deploy user is in the `docker` group, which is root-equivalent on the host. 
 | `Permission denied (publickey)` | The public key was not installed with the `deploy` phase, or it is not for `DEPLOY_USER`. |
 | exit 2, `the input must be exactly the five lines` | `DSH_IMAGE_PREFIX` on the server differs from the registry path of this repository. |
 | exit 3 with a reason | Refused before anything changed: `.env` mode or missing setting (for `DSH_IMAGE_PREFIX is not set in .env`, which first showed on 2026-12-12: `deploy.sh` reads only `/opt/dsh-cloud/.env`, and `setup.sh` writes the `.env` of the checkout it is run from, so run step 2 from `/opt/dsh-cloud` and with `--image-prefix`; check with `grep -c '^DSH_IMAGE_PREFIX=.' /opt/dsh-cloud/.env`, which prints a count and no secret), Docker down, gVisor missing, no `DSH_BACKUP_RECIPIENT` over existing data, the backup failed, or another deploy is running. |
-| exit 3, `only N MB free on ...` | The disk is too full to pull the images (default wants 6144 MB; `artex-image` 12288, rollback 200: `DEPLOY_MIN_FREE_MB`, `DEPLOY_ARTEX_MIN_FREE_MB`, `DEPLOY_ROLLBACK_MIN_FREE_MB`; 0 switches a check off). Free space with `docker image prune -a -f`, `journalctl --vacuum-size=200M`, old backups copied elsewhere. **Never** `docker volume prune` or `system prune --volumes`: the volumes are people's files. See [the full-disk incident](#a-full-disk-and-an-emptied-env-2026-12-15). |
+| exit 3, `only N MB free on ...` | The disk is too full to pull the images (default wants 6144 MB; `artex-image` 12288, rollback 200: `DEPLOY_MIN_FREE_MB`, `DEPLOY_ARTEX_MIN_FREE_MB`, `DEPLOY_ROLLBACK_MIN_FREE_MB`; 0 switches a check off). Before refusing, the script itself frees space once (`reclaim_space`, see [Low disk](#low-disk-the-script-frees-space-before-it-refuses)); if it is still short, free more with `journalctl --vacuum-size=200M` or by copying old backups elsewhere. Do not run `docker image prune -a -f` by hand: it also removes the previous release (so a rollback must pull again) and the 9 GB ARTEX image whenever no container uses them. **Never** `docker volume prune` or `system prune --volumes`: the volumes are people's files. See [the full-disk incident](#a-full-disk-and-an-emptied-env-2026-12-15). |
 | exit 3, `.env could not be rewritten safely` | The disk filled while the new `.env` was written. `.env` was left as it was. |
 | exit 3, `DOMAIN is not set in .env` (or another setting) after a disaster | `.env` was damaged; put it back from `.deploy/env.last-good` (the copy taken before the last change; same trust as `.env`, mode 600) or rebuild it as below. |
 | exit 4 | The new release failed its health or HTTPS check and the previous release is running again. Read `docker compose logs` of the new one (they are gone with it: `status` and the log say which digests failed). |
 | exit 5 | Failed and could not go back. Read `docker compose ps`; the previous digests are in `.deploy/previous.env`. |
 | The smoke test fails after a green deploy | Something outside the server: DNS, a firewall in front of it, or a certificate that is not valid from the internet. The server's own check passed, so nothing was rolled back; look and, if needed, `rollback`. |
+
+## Low disk: the script frees space before it refuses
+
+Found on 2026-12-19: a deploy was refused with `only 3840 MB free on /var/lib/docker, and this needs 6144 MB`, and the only advice was to run `docker image prune -a -f` by hand. That advice was wrong (see below), so the script now does the safe part itself.
+
+When `deploy`, `artex-image` or `rollback` finds less free space than it wants, `need_disk` calls `reclaim_space` **once** and looks again. `reclaim_space` removes:
+
+- this project's own images (`<DSH_IMAGE_PREFIX>-*`) that are in none of: the image lines of `.env` (including `ARTEX_SANDBOX_IMAGE`), the saved releases in `.deploy/` (`current.env`, `previous.env`, `before.env`, `artex-*.env`), and any container (`docker rmi` without `-f` refuses an image a container uses);
+- the build cache (`docker builder prune -f`).
+
+It never touches volumes, containers, other projects' images, or the images of the running and previous release. If no saved release can be read it removes no image (it could not tell which are needed), and if the disk is still short after that it refuses as before, with nothing changed. `DEPLOY_AUTO_PRUNE=0` switches the cleanup off.
+
+Why not `docker image prune -a -f`: it removes every image no container uses right now. That includes the previous release's images (a rollback would have to pull again, which fails on the day the registry is down) and the ARTEX sandbox image (not one of the five, about 9 GB to fetch again, and needs 12 GB free to do it) whenever no ARTEX sandbox container happens to exist.
+
+**Verified:** `tests/scripts/deploy.test.mjs` runs the real script against a stub `docker` and `df`: only the unneeded images are removed (the running, previous and ARTEX images and another project's image are kept), the deploy then goes on; a stuck image or `DEPLOY_AUTO_PRUNE=0` still refuses with nothing changed; with nothing to compare against nothing is removed. Both new tests fail if the keep list is removed. **Not verified:** a run on the real server (stubs only), and how much space this frees there: it frees only old releases of this project, so if the disk is short for another reason (logs, backups, sandbox data) it will still refuse.
 
 ## A full disk and an emptied `.env` (2026-12-15)
 
