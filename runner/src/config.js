@@ -32,6 +32,9 @@ export function loadConfig(env = process.env) {
   }
   const int = (k, d) => (env[k] === undefined || env[k] === '' ? d : Number.parseInt(env[k], 10));
   const artexEgressProxyUrl = (env.ARTEX_EGRESS_PROXY_URL || '').replace(/\/+$/, '');
+  // Scan targets an ARTEX sandbox must be able to NAME (docs/research-artex.md, "Resolving the target"): exact lower-case DNS names only; wildcards, addresses
+  // and anything else in the list are ignored here (the egress proxy reads the same list for its own purposes and checks it itself).
+  const artexTargetHosts = [...new Set((env.ARTEX_TARGET_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter((h) => /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(h)))].sort().slice(0, 20);
   let artexEgressRole = '';
   if (artexEgressProxyUrl) {
     let u;
@@ -60,6 +63,7 @@ export function loadConfig(env = process.env) {
     // get no web access at all. Its role is attached to the networks of ARTEX sandboxes and to no other.
     artexEgressProxyUrl,
     artexEgressRole,
+    artexTargetHosts,
     // Shared services attached only to the networks of one kind of sandbox, by kind id.
     kindRoles: artexEgressRole ? { artex: [artexEgressRole] } : {},
     reconcileSeconds: int('RECONCILE_SECONDS', 15),

@@ -21,7 +21,7 @@ export class RunnerClient {
     return { status: res.status, data: res.status === 204 ? null : await res.json() };
   }
 
-  /** { running, startedAt, llmManaged, volumeKey, kind, exitCode, oomKilled }, or null when the user has no container. */
+  /** { running, startedAt, llmManaged, volumeKey, kind, targetsCurrent, exitCode, oomKilled }, or null when the user has no container. */
   async info(userId) {
     return (await this.#call('GET', `/${userId}`, { allow: [404] })).data;
   }

@@ -161,6 +161,9 @@ services:
       SHARED_ROLES: gateway,llm-proxy,egress-proxy
       EGRESS_PROXY_URL: http://egress-proxy:3128
       ARTEX_EGRESS_PROXY_URL: http://egress-proxy-artex:3128 # the only web access an ARTEX sandbox gets; empty = none
+      # The scan targets' names go into an ARTEX sandbox's /etc/hosts when it is made (ARTEX checks that a target resolves, and the internal network has no resolver).
+      # Default: the automatic scan's PENTEST_TARGET_HOST plus the exact names the egress proxy allows (the runner ignores wildcards, addresses and blanks).
+      ARTEX_TARGET_HOSTS: ${ARTEX_TARGET_HOSTS:-${PENTEST_TARGET_HOST:-},${ARTEX_EGRESS_ALLOW_HOSTS:-}}
       SHOW_HARNESS_SIGN_IN: ${SHOW_HARNESS_SIGN_IN:-false}
       DEFAULT_MODEL: ${DEFAULT_MODEL:-openrouter/free}
       MODEL_DISPLAY_NAME: ${MODEL_DISPLAY_NAME:-} # how the model is named in the picker; empty = a friendly default for the free router

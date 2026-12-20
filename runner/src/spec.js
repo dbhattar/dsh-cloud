@@ -16,6 +16,8 @@ export const VOLUME_KEY_LABEL = 'dsh-cloud.vkey';
 export const VOLUME_KEY = /^[0-9a-f]{16}$/;
 /** Container label holding the sandbox's kind. Left off for the default kind, so containers made before kinds existed already match. */
 export const KIND_LABEL = 'dsh-cloud.kind';
+/** Container label holding the scan targets whose names were put in an ARTEX sandbox's /etc/hosts when it was made (comma-separated, sorted). */
+export const TARGETS_LABEL = 'dsh-cloud.targets';
 
 /**
  * The two volume names of an account. The user id alone is not a safe name: ids start at 1 again on a new or older database, and
@@ -42,7 +44,7 @@ export function buildSpec(cfg, userId, llmToken, hosts = {}, volumeKey = '', kin
   return {
     Image: k.image(cfg),
     Env: k.env(cfg, { llmToken }),
-    Labels: { [LABEL]: String(userId), ...(llmToken ? { [LLM_LABEL]: LLM_LABEL_VALUE } : {}), ...(volumeKey ? { [VOLUME_KEY_LABEL]: volumeKey } : {}), ...(kind !== DEFAULT_KIND ? { [KIND_LABEL]: kind } : {}) },
+    Labels: { [LABEL]: String(userId), ...(llmToken ? { [LLM_LABEL]: LLM_LABEL_VALUE } : {}), ...(volumeKey ? { [VOLUME_KEY_LABEL]: volumeKey } : {}), ...(kind !== DEFAULT_KIND ? { [KIND_LABEL]: kind } : {}), ...(kind === 'artex' && cfg.artexTargetHosts?.length ? { [TARGETS_LABEL]: cfg.artexTargetHosts.join(',') } : {}) },
     HostConfig: {
       Binds: [`${vol.data}:${k.mounts.data}`, `${vol.ws}:${k.mounts.ws}`],
       NetworkMode: networkName(userId),
