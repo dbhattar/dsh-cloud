@@ -13,7 +13,8 @@
 #
 # What `deploy` does, in order, and what it refuses:
 #   1. takes a lock (one deploy at a time) and checks .env (mode 600, DOMAIN set, DSH_IMAGE_PREFIX set, gVisor registered, the runtime not weakened)
-#      and that the disk has room (DEPLOY_MIN_FREE_MB, default 6144, on Docker's and containerd's directories and the checkout), then keeps a copy
+#      and that the disk has room (DEPLOY_MIN_FREE_MB, default 6144, on Docker's and containerd's directories and the checkout; when short it first removes
+#      this project's old images that no saved release and no container needs, and the build cache, never volumes, and looks again), then keeps a copy
 #      of the good .env in .deploy/env.last-good; any of these failing refuses with nothing changed (exit 3);
 #   2. checks every input line: exactly GATEWAY_IMAGE, RUNNER_IMAGE, LLM_PROXY_IMAGE, EGRESS_PROXY_IMAGE and SANDBOX_IMAGE, each
 #      <DSH_IMAGE_PREFIX>-<service>@sha256:<64 hex>, so a deploy can only name this project's images, by digest, never a tag or another registry;
@@ -35,7 +36,8 @@
 # Exit codes: 0 deployed, 2 bad call or bad input, 3 refused before anything changed, 4 failed and rolled back, 5 failed and could not roll back.
 # Settings for tests: DSH_DEPLOY_ROOT (the checkout, default this script's), DEPLOY_POLLS (how many times to check for health before giving up,
 # default 60), DEPLOY_POLL_SECONDS (the pause between checks, default 3: three minutes in all), DEPLOY_MIN_FREE_MB, DEPLOY_ARTEX_MIN_FREE_MB and
-# DEPLOY_ROLLBACK_MIN_FREE_MB (free disk wanted by deploy, artex-image and rollback; 0 switches the check off).
+# DEPLOY_ROLLBACK_MIN_FREE_MB (free disk wanted by deploy, artex-image and rollback; 0 switches the check off), DEPLOY_AUTO_PRUNE (0 stops the script from
+# removing old images of this project and the build cache when the disk is short; see reclaim_space).
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -170,15 +172,50 @@ record_release() { # $1 = file with the five lines now running
 # ---- room on the disk, and a copy of .env ----
 # free_mb DIR: megabytes free on the filesystem holding DIR (empty when df cannot say).
 free_mb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }'; }
-# need_disk MB: refuses (exit 3, nothing changed) when Docker's directory, containerd's or the checkout has less than MB free. 0 switches it off.
-need_disk() {
-  want="$1"; [ "$want" -gt 0 ] 2>/dev/null || return 0
+# lacking MB: prints "DIR HAVE" for the first of Docker's directory, containerd's and the checkout with less than MB free; prints nothing when all have enough.
+lacking() {
+  want="$1"
   droot="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
   for d in "$droot" /var/lib/docker /var/lib/containerd "$ROOT"; do
     case "$d" in /*) [ -d "$d" ] || continue ;; *) continue ;; esac
     have="$(free_mb "$d")"; [ -n "$have" ] || continue
-    [ "$have" -ge "$want" ] || die 3 "only $have MB free on $d, and this needs $want MB: free space first (docker image prune -a -f is safe; never prune volumes, they hold people's files), then run it again. Nothing was changed"
+    [ "$have" -ge "$want" ] || { printf '%s %s\n' "$d" "$have"; return 0; }
   done
+}
+# reclaim_space: frees disk by removing only what this project no longer needs: its OWN images (<DSH_IMAGE_PREFIX>-*) that are not in .env now, not in a saved
+# release (a rollback starts from those) and not the ARTEX image (not one of the five, and 9 GB to fetch again), plus the build cache. docker refuses to remove an
+# image a container uses (no -f here), and nothing else is touched: not volumes (they hold people's files), not other images, not containers. This is deliberately
+# narrower than `docker image prune -a`, which would also delete the previous release and the ARTEX image whenever no container happens to use them.
+reclaim_space() {
+  keep="$STATE/keep.$$"; mkdir -p "$STATE"
+  ( umask 077; : > "$keep"
+    for f in "$ENV_FILE" "$STATE/current.env" "$STATE/previous.env" "$STATE/before.env" "$STATE/artex-current.env" "$STATE/artex-previous.env" "$STATE/artex-before.env"; do
+      [ -f "$f" ] && grep -E '^[A-Z_]+_IMAGE=.*@sha256:[0-9a-f]{64}' "$f" | sed -e 's/^[A-Z_]*=//' -e 's/^"//' -e 's/"$//' >> "$keep" || true
+    done )
+  if [ -n "${PREFIX:-}" ] && [ -s "$keep" ]; then
+    docker image ls --digests --no-trunc --format '{{.Repository}}@{{.Digest}}' 2>/dev/null | grep -E '@sha256:[0-9a-f]{64}$' | sort -u \
+      | awk -v p="$PREFIX-" 'index($0, p) == 1' | grep -vxFf "$keep" > "$keep.old" || true
+    while read -r ref; do
+      [ -n "$ref" ] || continue
+      if docker rmi "$ref" >/dev/null 2>&1; then note "removed the old image $ref"; fi
+    done < "$keep.old"
+  else
+    note "no saved release found, so no old image was removed"
+  fi
+  docker builder prune -f >/dev/null 2>&1 || true
+  rm -f "$keep" "$keep.old"
+}
+# need_disk MB: refuses (exit 3, nothing changed) when Docker's directory, containerd's or the checkout has less than MB free. 0 switches it off.
+# Before refusing it frees space once with reclaim_space (DEPLOY_AUTO_PRUNE=0 switches that off) and looks again.
+need_disk() {
+  want="$1"; [ "$want" -gt 0 ] 2>/dev/null || return 0
+  short="$(lacking "$want")"; [ -n "$short" ] || return 0
+  if [ "${DEPLOY_AUTO_PRUNE:-1}" != 0 ]; then
+    note "only ${short#* } MB free on ${short%% *}, and this needs $want MB: removing this project's old unused images and the build cache first (volumes are never touched)"
+    reclaim_space
+    short="$(lacking "$want")"; [ -n "$short" ] || { note "enough room now"; return 0; }
+  fi
+  die 3 "only ${short#* } MB free on ${short%% *}, and this needs $want MB: free space first (never prune volumes, they hold people's files; docker image prune -a -f would also remove the previous release and the ARTEX image), then run it again. Nothing was changed"
 }
 # save_env_copy: .env as it is now, in .deploy/env.last-good (mode 600, the same trust as .env itself), so a damaged .env can be put back by hand.
 save_env_copy() {
