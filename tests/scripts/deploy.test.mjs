@@ -66,7 +66,7 @@ function world({ env = BASE_ENV(OLD), mode = 0o600 } = {}) {
     root, calls, envPath: join(root, '.env'),
     env: () => readFileSync(join(root, '.env'), 'utf8'),
     called: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(Boolean) : []),
-    run: (verb, { input = '', extraEnv = {}, sshCommand } = {}) => spawnSync('sh', [SCRIPT, ...(sshCommand === undefined ? [verb] : [])], {
+    run: (verb, { input = '', extraEnv = {}, sshCommand, script = SCRIPT } = {}) => spawnSync('sh', [script, ...(sshCommand === undefined ? [verb] : [])], {
       encoding: 'utf8', input,
       env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, DSH_DEPLOY_ROOT: root, STUB_CALLS: calls, STUB_ENV: join(root, '.env'), DEPLOY_POLLS: '2', DEPLOY_POLL_SECONDS: '0', DEPLOY_MIN_FREE_MB: '0', DEPLOY_ARTEX_MIN_FREE_MB: '0', DEPLOY_ROLLBACK_MIN_FREE_MB: '0',
         ...(sshCommand === undefined ? {} : { SSH_ORIGINAL_COMMAND: sshCommand }), ...extraEnv },
@@ -495,6 +495,84 @@ test('not enough free disk refuses first, with the numbers and the safe commands
   const r = w.run('rollback', { extraEnv: { DEPLOY_ROLLBACK_MIN_FREE_MB: huge } });
   assert.equal(r.status, 3, r.stderr); assert.match(r.stderr, /MB free/);
   assert.equal(world().run('deploy', { input: NEW, extraEnv: { DEPLOY_MIN_FREE_MB: '0' } }).status, 0);
+});
+
+// ---- the checkout: a deploy fast-forwards it from origin/main first (and only a deploy) ----
+const git = (cwd, ...args) => {
+  const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'init.defaultBranch=main', ...args], { cwd, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+/** A deploy world whose directory is a real git checkout of a local bare "origin". push() adds a commit upstream. */
+function gitWorld() {
+  const w = world();
+  const bare = join(w.root, '..', `origin-${Date.now()}-${Math.random().toString(36).slice(2)}.git`); dirs.push(bare);
+  git(w.root, 'init', '-q'); git(w.root, 'add', 'infra', 'scripts'); git(w.root, 'commit', '-q', '-m', 'seed');
+  git(w.root, 'init', '-q', '--bare', bare); git(w.root, 'remote', 'add', 'origin', bare); git(w.root, 'push', '-q', 'origin', 'main');
+  const other = mkdtempSync(join(tmpdir(), 'other-')); dirs.push(other);
+  git(other, 'clone', '-q', bare, '.');
+  const push = (file, text) => { git(other, 'pull', '-q', '--ff-only', 'origin', 'main'); mkdirSync(join(other, file, '..'), { recursive: true }); writeFileSync(join(other, file), text); git(other, 'add', file); git(other, 'commit', '-q', '-m', `add ${file}`); git(other, 'push', '-q', 'origin', 'main'); return git(other, 'rev-parse', 'HEAD'); };
+  return { w, bare, push, head: () => git(w.root, 'rev-parse', 'HEAD') };
+}
+const composePulls = (w) => w.called().filter((c) => /compose .* pull$/.test(c)).length;
+
+test('a deploy brings the checkout up to date first (fast-forward from origin main), then deploys once, after the update', () => {
+  const g = gitWorld(); const upstream = g.push('scripts/marker.txt', 'from upstream\n');
+  const r = g.w.run('deploy', { input: NEW });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(g.head(), upstream); assert.ok(existsSync(join(g.w.root, 'scripts', 'marker.txt')), 'the new file is in the checkout');
+  assert.match(r.stdout, /updating the checkout from origin\/main/); assert.match(r.stdout, /checkout moved [0-9a-f]{7} -> [0-9a-f]{7}/);
+  const plain = world(); assert.equal(plain.run('deploy', { input: NEW }).status, 0);
+  assert.equal(composePulls(g.w), composePulls(plain), 'started again from the updated script, but the release was deployed only once');
+  assert.match(g.w.env(), new RegExp(`GATEWAY_IMAGE=${PREFIX}-gateway@sha256:${'a'.repeat(64)}`));
+  const again = g.w.run('deploy', { input: NEW });
+  assert.equal(again.status, 0, again.stderr); assert.match(again.stdout, /checkout already at [0-9a-f]{7}/);
+});
+
+test('when the update replaces deploy.sh itself, the deploy continues from the NEW text (the script starts itself again), never from the old one half read', () => {
+  const g = gitWorld();
+  const real = readFileSync(SCRIPT, 'utf8');
+  const withMarker = (m) => real.replace('cmd_deploy() {\n', `cmd_deploy() {\n  echo "RAN-${m}-SCRIPT"\n`);
+  assert.notEqual(withMarker('X'), real, 'the marker went in');
+  mkdirSync(join(g.w.root, 'scripts', 'vps'), { recursive: true });
+  const inRoot = join(g.w.root, 'scripts', 'vps', 'deploy.sh');
+  writeFileSync(inRoot, withMarker('OLD')); git(g.w.root, 'add', 'scripts'); git(g.w.root, 'commit', '-q', '-m', 'old script'); git(g.w.root, 'push', '-q', 'origin', 'main');
+  g.push('scripts/vps/deploy.sh', withMarker('NEW'));
+  const r = g.w.run('deploy', { input: NEW, script: inRoot });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /RAN-NEW-SCRIPT/); assert.doesNotMatch(r.stdout, /RAN-OLD-SCRIPT/);
+  assert.equal(r.stdout.match(/RAN-NEW-SCRIPT/g).length, 1, 'the deploy ran once');
+});
+
+test('the checkout is never forced: local changes, another branch, local commits or an unreachable origin all refuse with nothing changed and nothing run', () => {
+  const cases = {
+    'local changes': (g) => writeFileSync(join(g.w.root, 'scripts', 'backup.sh'), '#!/bin/sh\necho tampered\n'),
+    'another branch': (g) => git(g.w.root, 'switch', '-q', '-c', 'topic'),
+    'local commits': (g) => { writeFileSync(join(g.w.root, 'scripts', 'local.txt'), 'x'); git(g.w.root, 'add', 'scripts/local.txt'); git(g.w.root, 'commit', '-q', '-m', 'local'); g.push('scripts/up.txt', 'y'); },
+    'an unreachable origin': (g) => git(g.w.root, 'remote', 'set-url', 'origin', join(g.w.root, 'no-such-repo.git')),
+  };
+  const messages = { 'local changes': /local changes/, 'another branch': /not main/, 'local commits': /cannot be fast-forwarded/, 'an unreachable origin': /could not fetch origin main/ };
+  for (const [name, setup] of Object.entries(cases)) {
+    const g = gitWorld(); setup(g);
+    const before = g.w.env(), head = g.head();
+    const r = g.w.run('deploy', { input: NEW });
+    assert.equal(r.status, 3, `${name}: ${r.stdout}${r.stderr}`); assert.match(r.stderr, messages[name], name);
+    assert.equal(g.w.env(), before, `${name}: .env untouched`); assert.equal(g.head(), head, `${name}: HEAD unchanged`);
+    assert.deepEqual(g.w.called(), [], `${name}: no docker, no backup`);
+  }
+});
+
+test('DEPLOY_GIT_PULL=0 skips the update even when origin cannot be reached; a directory that is not a git checkout is deployed as it is; rollback and status never touch git', () => {
+  const g = gitWorld(); git(g.w.root, 'remote', 'set-url', 'origin', join(g.w.root, 'no-such-repo.git'));
+  const r = g.w.run('deploy', { input: NEW, extraEnv: { DEPLOY_GIT_PULL: '0' } });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /DEPLOY_GIT_PULL=0/);
+  const viaEnvFile = gitWorld(); git(viaEnvFile.w.root, 'remote', 'set-url', 'origin', join(viaEnvFile.w.root, 'no-such-repo.git'));
+  writeFileSync(viaEnvFile.w.envPath, `${viaEnvFile.w.env()}DEPLOY_GIT_PULL=0\n`);
+  assert.equal(viaEnvFile.w.run('deploy', { input: NEW }).status, 0, 'the setting can live in .env');
+  const rb = g.w.run('rollback'); assert.equal(rb.status, 0, rb.stdout + rb.stderr); assert.doesNotMatch(rb.stdout, /updating the checkout/);
+  const st = g.w.run('status'); assert.equal(st.status, 0, st.stderr); assert.doesNotMatch(st.stdout, /updating the checkout/);
+  const plain = world(); const p = plain.run('deploy', { input: NEW });
+  assert.equal(p.status, 0, p.stderr); assert.match(p.stdout, /is not a git checkout: not updated/);
 });
 
 // ---- a short disk: the script frees what only this project no longer needs, then looks again ----
