@@ -8,7 +8,8 @@
 #   scripts/egress-scope.sh --clear                             back to any public host
 #   add --no-apply to change the env file only
 #   add --artex to work on the ARTEX sandboxes' own proxy instead (ARTEX_EGRESS_ALLOW_HOSTS): there, empty means NO scan target (the base list only),
-#   not "any public host", so --clear takes every target away and --set names the targets ARTEX sandboxes may reach
+#   not "any public host", so --clear takes every target away and --set names the targets ARTEX sandboxes may reach. PENTEST_TARGET_HOST (the
+#   automatic scan's host, in the same env file) is always allowed on the ARTEX proxy as well, whatever this list says: --clear leaves that one.
 #
 # Entries are example.com (that host only), *.example.com (any subdomain, not the apex: list both to allow both) or an IPv4 address.
 # Only that one line of the env file (.env, or DSH_ENV_FILE) is touched. Applying recreates the egress proxy, so sandboxes lose web
@@ -36,6 +37,10 @@ done
 # Which setting and which proxy: the main one (any public host when empty) or the ARTEX one (nothing but the base list when empty).
 if [ "$ARTEX" = yes ]; then VAR=ARTEX_EGRESS_ALLOW_HOSTS; SVC=egress-proxy-artex; LABEL='ARTEX egress proxy'; else VAR=EGRESS_ALLOW_HOSTS; SVC=egress-proxy; LABEL='egress proxy'; fi
 current() { sed -n "s/^[[:space:]]*$VAR=//p" "$ENV_FILE" | tail -n 1 | sed "s/[[:space:]]\{1,\}#.*\$//; s/^[\"']//; s/[\"'][[:space:]]*\$//"; }
+# The ARTEX proxy is given PENTEST_TARGET_HOST plus ARTEX_EGRESS_ALLOW_HOSTS (infra/docker-compose.gateway.yml), blanks dropped.
+pentest_host() { sed -n 's/^[[:space:]]*PENTEST_TARGET_HOST=//p' "$ENV_FILE" | tail -n 1 | sed "s/[[:space:]]\{1,\}#.*\$//; s/^[\"']//; s/[\"'][[:space:]]*\$//"; }
+squash() { tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | paste -sd, - || true; }
+effective() { if [ "$ARTEX" = yes ]; then printf '%s,%s' "$(pentest_host)" "$(current)" | squash; else current; fi; }
 describe() {
   if [ -n "$1" ]; then echo "scoped: $1 (plus the base list)"
   elif [ "$ARTEX" = yes ]; then echo "strict: no scan target, the base list only"
@@ -44,12 +49,13 @@ describe() {
 
 case "$MODE" in
   --show)
-    echo "env file ($ENV_FILE): $(describe "$(current)")"
+    echo "env file ($ENV_FILE): $(describe "$(effective)")"
+    if [ "$ARTEX" = yes ] && [ -n "$(pentest_host)" ]; then echo "    (includes PENTEST_TARGET_HOST $(pentest_host), which the ARTEX proxy always allows)"; fi
     id="$($COMPOSE ps -q "$SVC" 2>/dev/null || true)"
     if [ -n "$id" ]; then
-      running="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" | sed -n 's/^EGRESS_ALLOW_HOSTS=//p')"
+      running="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" | sed -n 's/^EGRESS_ALLOW_HOSTS=//p' | squash)"
       echo "running $LABEL: $(describe "$running")"
-      [ "$running" = "$(current)" ] || echo "note: they differ; run scripts/egress-scope.sh$([ "$ARTEX" = yes ] && echo ' --artex') --set or --clear to apply the env file's value"
+      [ "$running" = "$(effective)" ] || echo "note: they differ; run scripts/egress-scope.sh$([ "$ARTEX" = yes ] && echo ' --artex') --set or --clear to apply the env file's value"
     else
       echo "running $LABEL: not running"
     fi
@@ -69,7 +75,7 @@ trap 'rm -f "$tmp"' EXIT
 grep -v "^[[:space:]]*$VAR=" "$ENV_FILE" > "$tmp" || true
 [ -z "$NEW" ] || echo "$NEW" >> "$tmp"
 cat "$tmp" > "$ENV_FILE" # not mv: the env file keeps its permissions
-echo "env file ($ENV_FILE): $(describe "$(current)")"
+echo "env file ($ENV_FILE): $(describe "$(effective)")"
 if [ "$APPLY" = yes ]; then
   $COMPOSE up -d --no-deps --force-recreate "$SVC"
   echo "applied: the $LABEL was recreated; sandboxes have web access again within about 15 seconds"

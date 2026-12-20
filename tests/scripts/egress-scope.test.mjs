@@ -152,3 +152,27 @@ test('--artex --show reads its own setting and its own running proxy, and says w
   assert.match(empty.out, /running ARTEX egress proxy: strict/);
   assert.match(setup({ envFile: 'ARTEX_EGRESS_ALLOW_HOSTS=b.example.org\n', running: 'a.example.org' }).run('--artex', '--show').out, /note: they differ; run scripts\/egress-scope\.sh --artex --set/);
 });
+
+// ---- PENTEST_TARGET_HOST is always allowed on the ARTEX proxy (infra/docker-compose.gateway.yml) ----
+test('--artex --show counts PENTEST_TARGET_HOST in: no false "they differ" when the running proxy has it, and a real one when it does not', () => {
+  const env = 'PENTEST_TARGET_HOST=t.example.org\nARTEX_EGRESS_ALLOW_HOSTS=a.example.org\nEGRESS_ALLOW_HOSTS=main.example.org\n';
+  const same = setup({ envFile: env, running: 't.example.org,a.example.org' }).run('--artex', '--show');
+  assert.match(same.out, /env file .*: scoped: t\.example\.org,a\.example\.org/);
+  assert.match(same.out, /includes PENTEST_TARGET_HOST t\.example\.org, which the ARTEX proxy always allows/);
+  assert.match(same.out, /running ARTEX egress proxy: scoped: t\.example\.org,a\.example\.org/);
+  assert.doesNotMatch(same.out, /they differ/);
+  const onlyPentest = setup({ envFile: 'PENTEST_TARGET_HOST=t.example.org\n', running: 't.example.org,' }).run('--artex', '--show');
+  assert.match(onlyPentest.out, /env file .*: scoped: t\.example\.org/); assert.doesNotMatch(onlyPentest.out, /they differ/, 'a trailing comma from compose is not a difference');
+  assert.match(setup({ envFile: env, running: 'a.example.org' }).run('--artex', '--show').out, /they differ/, 'an old proxy without the target is still reported');
+  assert.doesNotMatch(setup({ envFile: 'ARTEX_EGRESS_ALLOW_HOSTS=a.example.org\n', running: 'a.example.org' }).run('--artex', '--show').out, /PENTEST_TARGET_HOST/, 'nothing to say when it is not set');
+});
+
+test('--artex --clear leaves PENTEST_TARGET_HOST allowed and says so; the main proxy ignores PENTEST_TARGET_HOST', () => {
+  const s = setup({ envFile: 'PENTEST_TARGET_HOST=t.example.org\nARTEX_EGRESS_ALLOW_HOSTS=a.example.org\n' });
+  const r = s.run('--artex', '--clear');
+  assert.equal(r.status, 0, r.err);
+  assert.equal(s.env(), 'PENTEST_TARGET_HOST=t.example.org\n', 'only the ARTEX list line is removed');
+  assert.match(r.out, /scoped: t\.example\.org/); assert.doesNotMatch(r.out, /strict: no scan target/);
+  const main = setup({ envFile: 'PENTEST_TARGET_HOST=t.example.org\n', running: '' }).run('--show');
+  assert.match(main.out, /env file .*: open: any public host/, 'the main proxy is not narrowed or widened by it');
+});

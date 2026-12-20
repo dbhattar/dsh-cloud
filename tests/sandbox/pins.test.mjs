@@ -136,14 +136,14 @@ test('the ARTEX image workflow: manual only, actions pinned by commit, nothing f
   for (const line of y.split('\n').filter((l) => /^\s+run: [^|]/.test(l))) assert.doesNotMatch(line, /\$\{\{/, `an expression inside a one-line run: ${line.trim()}`);
 });
 
-test('the ARTEX egress proxy in compose: the same image, strict scope, its own role, no published port, targets and ports from ARTEX settings only, and the runner is told to use it', () => {
+test('the ARTEX egress proxy in compose: the same image, strict scope, its own role, no published port, targets and ports from ARTEX settings and the one target of the automatic scan only, and the runner is told to use it', () => {
   const yml = read('infra/docker-compose.gateway.yml');
   const block = (name) => { const m = new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|\\n[a-z]|$)`).exec(yml); assert.ok(m, `service ${name}`); return m[1]; };
   const artex = block('egress-proxy-artex');
   assert.match(artex, /image: \$\{EGRESS_PROXY_IMAGE:-dshcloud-egress-proxy:latest\}/, 'the same image as the other proxy: one more image to pin or release is not needed');
   assert.match(artex, /EGRESS_SCOPE_STRICT: "1"/, 'strict: an empty target list means no target');
   assert.match(artex, /dsh-cloud\.role: egress-proxy-artex/);
-  assert.match(artex, /EGRESS_ALLOW_HOSTS: \$\{ARTEX_EGRESS_ALLOW_HOSTS:-\}/);
+  assert.match(artex, /EGRESS_ALLOW_HOSTS: \$\{PENTEST_TARGET_HOST:-\},\$\{ARTEX_EGRESS_ALLOW_HOSTS:-\}/, 'the ARTEX list, plus the one host the automatic scan is set up to test');
   assert.match(artex, /ALLOWED_PORTS: \$\{ARTEX_EGRESS_ALLOWED_PORTS:-80,443\}/);
   assert.doesNotMatch(artex, /\$\{EGRESS_ALLOW_HOSTS|\$\{EGRESS_ALLOWED_PORTS/, 'the main proxy\'s scope never leaks into the ARTEX one');
   assert.doesNotMatch(artex, /\n    ports:/, 'no published port');
