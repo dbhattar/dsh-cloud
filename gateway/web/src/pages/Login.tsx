@@ -21,6 +21,28 @@ function PasswordField({ autoComplete, hint, minLength }: { autoComplete: string
   );
 }
 
+/** Short, plain facts about a sandbox, shown under both forms so a visitor knows what they are signing in to. */
+const SANDBOX_FACTS: ReadonlyArray<{ title: string; body: string }> = [
+  { title: 'Your own, walled off', body: 'Each sandbox is a private computer for one job. Other people cannot see it or reach it.' },
+  { title: 'A real place to work', body: 'An AI agent runs commands and works through files inside it, while you do something else.' },
+  { title: 'Kept for you', body: 'An idle sandbox stops by itself. Your files are still there when you come back.' },
+  { title: 'Careful with the web', body: 'A sandbox reaches the internet only through a filter, so an agent cannot wander anywhere it likes.' },
+];
+
+function SandboxFacts() {
+  return (
+    <section className={styles.facts} aria-labelledby="sandbox-facts-title">
+      <h2 id="sandbox-facts-title" className={styles.factsTitle}>What is a sandbox?</h2>
+      <ul className={styles.factsList}>
+        {SANDBOX_FACTS.map((f) => (
+          <li key={f.title}><strong>{f.title}.</strong> {f.body}</li>
+        ))}
+      </ul>
+      <img className={styles.factsShot} src="/gw/assets/sandboxes-preview.png" width={440} height={204} alt="The sandbox dashboard: four sandboxes in a grid, one in use" loading="lazy" />
+    </section>
+  );
+}
+
 interface Props {
   error?: string | undefined;
   notice?: string | undefined;
@@ -67,7 +89,7 @@ export function Login({ error, notice, canReset = false, canJoinWaitlist = false
     </div>
   );
   return (
-    <Card title={tab === 'signup' ? 'Create your account' : 'Welcome back'} subtitle={tab === 'signup' ? 'It takes a minute. Your sandboxes and files stay private to you.' : 'Sign in to open your sandboxes.'}>
+    <Card title={tab === 'signup' ? 'Create your account' : 'Welcome back'} aside={<SandboxFacts />} subtitle={tab === 'signup' ? 'It takes a minute. Your sandboxes and files stay private to you.' : 'Sign in to open your sandboxes.'}>
       {notice && <p className={styles.good} role="status">{notice}</p>}
       {error && <ErrorNote>{error}</ErrorNote>}
       {tabs}
