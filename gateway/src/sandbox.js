@@ -286,6 +286,15 @@ export class SandboxManager {
       await this.runner.remove(userId);
       info = null;
     }
+    if (info && !info.running && info.targetsCurrent === false) {
+      // An ARTEX container made before its scan targets were configured (or with a different list): it lacks their names in /etc/hosts, and without them ARTEX
+      // cannot resolve its target. Volumes (its database and files) stay. Only while it is not running: a running one may be in the middle of a scan, and a
+      // periodic sign-in renewal comes through here too.
+      this.log(`sandbox ${userId}: scan targets changed, recreating`);
+      this.#audit('sandbox.recreate', userId, { reason: 'target_hosts' });
+      await this.runner.remove(userId);
+      info = null;
+    }
     this.setStage(userId, 'prepare', { resumed: Boolean(info) });
     if (!info) {
       await this.#create(userId);

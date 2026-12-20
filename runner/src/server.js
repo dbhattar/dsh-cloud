@@ -1,7 +1,8 @@
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { Networks, networkName } from './network.js';
-import { KIND_LABEL, LABEL, LLM_LABEL, LLM_LABEL_VALUE, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName, volumeNames } from './spec.js';
+import { KIND_LABEL, LABEL, LLM_LABEL, LLM_LABEL_VALUE, TARGETS_LABEL, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName, volumeNames } from './spec.js';
 import { SPEC_KINDS } from './kinds.js';
 import { DEFAULT_KIND, isKind } from '../../common/kinds.js';
 
@@ -53,7 +54,41 @@ async function readJson(req) {
  *                                     also its two volumes (the data is gone for good: this is how a sandbox is deleted)
  *   GET    /v1/sandboxes/:id/logs     { logs } (?tail=N, max 500)
  */
-export function createRunner({ cfg, docker, log = console.log, networks = new Networks({ docker, cfg, log }), kinds = SPEC_KINDS }) {
+/** An IPv4 address that is neither this host nor a private, link-local or shared range: the only kind a scan target's name may be pinned to. */
+export function isPublicV4(ip) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip));
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n > 255)) return false;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && (b === 168 || (b === 0 && c === 0))) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false;
+  return true;
+}
+const resolveV4 = async (name) => (await lookup(name, { family: 4 })).address;
+
+/**
+ * { name: address } for the scan targets of an ARTEX sandbox, resolved here on the host side. ARTEX checks that a target resolves before it will use any
+ * tool, through Docker's own resolver, which has no way out of an internal network; a fixed /etc/hosts line satisfies that check and opens no path (the
+ * traffic still goes through the ARTEX egress proxy, which resolves the name itself). A name that does not resolve, or resolves to a private address, is left out.
+ */
+export async function resolveTargets(names, resolve, log) {
+  const out = {};
+  for (const name of names) {
+    try {
+      const ip = await resolve(name);
+      if (isPublicV4(ip)) out[name] = ip; else log(`scan target ${name} resolved to ${ip}, which is not a public address: not added`);
+    } catch (e) {
+      log(`scan target ${name} did not resolve (${e.code ?? e.message}): not added`);
+    }
+  }
+  return out;
+}
+
+export function createRunner({ cfg, docker, log = console.log, networks = new Networks({ docker, cfg, log }), kinds = SPEC_KINDS, resolve = resolveV4 }) {
   async function route(req, res, url) {
     const parts = url.pathname.split('/').filter(Boolean); // ['v1','sandboxes',id?,action?]
     if (parts[0] === 'v1' && parts[1] === 'usage' && parts.length === 2) {
@@ -95,6 +130,8 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
         volumeKey: info.Config?.Labels?.[VOLUME_KEY_LABEL] ?? '',
         // Which kind of sandbox this container is (a container made before kinds existed has no label and is the default kind).
         kind: info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND,
+        // False for an ARTEX container made before its scan targets were configured (or with other ones): the gateway recreates it, volumes kept.
+        targetsCurrent: (info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex' || (info.Config?.Labels?.[TARGETS_LABEL] ?? '') === cfg.artexTargetHosts.join(','),
       });
     }
     if (action === undefined && method === 'POST') {
@@ -106,7 +143,9 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       }
       if (llmToken && !cfg.llmProxyUrl) throw new HttpError(400, 'llm proxy is not configured');
       if (await docker.inspect(name)) throw new HttpError(409, 'sandbox already exists');
-      const hosts = await networks.ensure(id, kind);
+      const shared = await networks.ensure(id, kind);
+      const targets = kind === 'artex' && cfg.artexTargetHosts.length ? await resolveTargets(cfg.artexTargetHosts, resolve, log) : {};
+      const hosts = { ...targets, ...shared }; // a shared service's name always wins
       await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey, kind, kinds));
       // Trust what the daemon made, not what was asked for: a daemon that quietly substitutes another runtime would leave every
       // sandbox on the host kernel. A mismatch removes the container and refuses.
