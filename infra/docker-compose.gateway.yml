@@ -247,7 +247,9 @@ services:
     environment:
       EGRESS_SCOPE_STRICT: "1"
       ALLOWED_PORTS: ${ARTEX_EGRESS_ALLOWED_PORTS:-80,443}
-      EGRESS_ALLOW_HOSTS: ${ARTEX_EGRESS_ALLOW_HOSTS:-} # the scan targets ARTEX sandboxes may reach (example.com, *.example.com, an IPv4 address); empty = none
+      # The scan targets ARTEX sandboxes may reach (example.com, *.example.com, an IPv4 address); empty = none. PENTEST_TARGET_HOST, the one host the automatic scan is
+      # set up to test, is always included, so the two settings cannot disagree. Blank entries are ignored.
+      EGRESS_ALLOW_HOSTS: ${PENTEST_TARGET_HOST:-},${ARTEX_EGRESS_ALLOW_HOSTS:-}
       EGRESS_BASE_HOSTS: ${ARTEX_EGRESS_BASE_HOSTS:-} # empty = the built-in base list; "none" = no base list
       RATE_PER_SOURCE: ${EGRESS_RATE_PER_SOURCE:-}
       RATE_PER_DESTINATION: ${EGRESS_RATE_PER_DESTINATION:-}

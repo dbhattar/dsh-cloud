@@ -192,3 +192,26 @@ test('healthz answers without being a proxy request', async () => {
     assert.equal(status, 200);
   } finally { await t.stop(); }
 });
+
+// ---- the ARTEX proxy always allows the automatic scan's PENTEST_TARGET_HOST (infra/docker-compose.gateway.yml) ----
+import { readFileSync } from 'node:fs';
+import { parseHostList } from '../../egress-proxy/src/scope.js';
+const composeBlock = (name) => {
+  const text = readFileSync(new URL('../../infra/docker-compose.gateway.yml', import.meta.url), 'utf8');
+  const start = text.indexOf(`\n  ${name}:\n`);
+  assert.ok(start >= 0, name);
+  const next = text.slice(start + 1).search(/\n  [a-z][a-z0-9-]*:\n/);
+  return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next);
+};
+
+test('compose: the ARTEX proxy gets PENTEST_TARGET_HOST plus ARTEX_EGRESS_ALLOW_HOSTS; the main proxy never sees PENTEST_TARGET_HOST', () => {
+  assert.match(composeBlock('egress-proxy-artex'), /^\s+EGRESS_ALLOW_HOSTS: \$\{PENTEST_TARGET_HOST:-\},\$\{ARTEX_EGRESS_ALLOW_HOSTS:-\}$/m);
+  assert.doesNotMatch(composeBlock('egress-proxy'), /PENTEST_TARGET_HOST/);
+});
+
+test('the list compose builds parses: blanks are dropped, a set host is allowed, both unset leaves nothing (the base list only); a bad value is refused loudly, never half-applied', () => {
+  assert.deepEqual(parseHostList(',', 'x'), []);
+  assert.deepEqual(parseHostList('t.example.org,', 'x'), [{ kind: 'exact', value: 't.example.org' }]);
+  assert.deepEqual(parseHostList(',a.example.org,*.lab.example.net', 'x').map((e) => e.value), ['a.example.org', 'lab.example.net']);
+  for (const bad of ['https://t.example.org,', 't.example.org:443,', '*,']) assert.throws(() => parseHostList(bad, 'EGRESS_ALLOW_HOSTS'), /not usable/, bad);
+});
