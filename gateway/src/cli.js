@@ -120,7 +120,7 @@ if (area === 'invite' && action === 'create') {
   try {
     const result = await triggerPentest({ manager, sandboxId: sb.id, targetHost, timeoutSeconds });
     console.log(JSON.stringify(result));
-    store.addAudit({ event: 'pentest.trigger', userId: user.id, detail: { targetHost, status: result.status, findings: result.findings.length, anomalies: result.anomalies, via: 'cli' } });
+    store.addAudit({ event: 'pentest.trigger', userId: user.id, detail: { targetHost, status: result.status, findings: result.findings.length, outsideMentions: result.outside_mentions, via: 'cli' } });
     process.exit(result.status === 'done' ? 0 : 1);
   } catch (e) {
     console.error(`pentest trigger failed: ${e.message}`);
