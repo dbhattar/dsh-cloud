@@ -12,6 +12,8 @@
 #   scripts/vps/deploy.sh deploy < images.env | rollback | status | artex-image < artex.env | --help
 #
 # What `deploy` does, in order, and what it refuses:
+#   0. brings the checkout up to date first: git fetch origin main and a fast-forward only (refused with nothing changed when the checkout has local changes,
+#      is not on main, has diverged or cannot reach origin), then starts itself again when the scripts moved. See update_checkout; DEPLOY_GIT_PULL=0 skips it;
 #   1. takes a lock (one deploy at a time) and checks .env (mode 600, DOMAIN set, DSH_IMAGE_PREFIX set, gVisor registered, the runtime not weakened)
 #      and that the disk has room (DEPLOY_MIN_FREE_MB, default 6144, on Docker's and containerd's directories and the checkout; when short it first removes
 #      this project's old images that no saved release and no container needs, and the build cache, never volumes, and looks again), then keeps a copy
@@ -167,6 +169,27 @@ record_release() { # $1 = file with the five lines now running
   ( umask 077; cp "$1" "$STATE/current.env"; cp "$1" "$STATE/releases/$(date -u +%Y%m%dT%H%M%SZ).env" )
   ls -1t "$STATE/releases" 2>/dev/null | tail -n +21 | while read -r old; do rm -f "$STATE/releases/$old"; done
   printf '%s release %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(cat "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)" >> "$STATE/log"
+}
+
+# ---- the checkout: scripts, compose files and Caddy config come from it, so a deploy brings it up to date first ----
+# update_checkout: fast-forwards the checkout to origin/main and sets CHECKOUT_MOVED=1 when the commit changed. It takes nothing from the caller (the branch and the
+# remote are fixed; a deploy sends only five digest lines). It refuses, with nothing changed, when the checkout has local changes, is not on main, cannot be
+# fast-forwarded (local commits are never merged, reset or discarded), or origin cannot be reached. `rollback` and `status` never call it: a rollback has to work
+# on the day GitHub does not. DEPLOY_GIT_PULL=0 (environment or .env) switches it off. A directory that is not a git checkout is left as it is.
+CHECKOUT_MOVED=0
+update_checkout() {
+  [ "${DEPLOY_GIT_PULL:-$(envval DEPLOY_GIT_PULL)}" != 0 ] || { note "DEPLOY_GIT_PULL=0: the checkout is not updated"; return 0; }
+  [ -e "$ROOT/.git" ] || { note "$ROOT is not a git checkout: not updated"; return 0; }
+  command -v git >/dev/null 2>&1 || die 3 "git is not installed (apt-get install git), and the checkout cannot be updated without it. Nothing was changed; DEPLOY_GIT_PULL=0 skips the update"
+  say "updating the checkout from origin/main"
+  branch="$(git -C "$ROOT" symbolic-ref --short -q HEAD || true)"
+  [ "$branch" = main ] || die 3 "the checkout is on '${branch:-a detached commit}', not main: switch it back (git switch main) and run the deploy again. Nothing was changed"
+  [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || die 3 "the checkout has local changes (git status): commit them elsewhere or undo them, then run the deploy again. Nothing was changed"
+  before="$(git -C "$ROOT" rev-parse HEAD)"
+  GIT_TERMINAL_PROMPT=0 git -C "$ROOT" fetch --quiet origin main || die 3 "could not fetch origin main (network, or this server cannot read the repository). Nothing was changed; DEPLOY_GIT_PULL=0 skips the update"
+  git -C "$ROOT" merge --ff-only --quiet FETCH_HEAD || die 3 "the checkout cannot be fast-forwarded to origin/main (it has commits of its own?). Nothing was changed"
+  after="$(git -C "$ROOT" rev-parse HEAD)"
+  if [ "$before" != "$after" ]; then CHECKOUT_MOVED=1; note "checkout moved $(printf '%s' "$before" | cut -c1-7) -> $(printf '%s' "$after" | cut -c1-7)"; else note "checkout already at $(printf '%s' "$after" | cut -c1-7)"; fi
 }
 
 # ---- room on the disk, and a copy of .env ----
@@ -357,7 +380,13 @@ cmd_artex_image() {
 
 case "$verb" in
   artex-image) cmd_artex_image ;;
-  deploy) cmd_deploy ;;
+  deploy)
+    # Once per deploy, before the lock: a script that was just replaced on disk must not keep running from its old text, so start it again from the new one.
+    if [ -z "${DSH_DEPLOY_UPDATED:-}" ]; then
+      update_checkout
+      if [ "$CHECKOUT_MOVED" = 1 ]; then DSH_DEPLOY_UPDATED=1 exec sh "$0" "$@"; fi
+    fi
+    cmd_deploy ;;
   rollback) cmd_rollback ;;
   status) cmd_status ;;
 esac
