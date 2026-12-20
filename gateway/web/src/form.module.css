@@ -26,3 +26,10 @@
 .tab:hover { color: var(--dsw-alias-label-primary); }
 .tab[aria-selected='true'] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); box-shadow: var(--gw-shadow-sm); }
 @media (pointer: coarse) { .tab { height: var(--gw-touch); } .reveal { height: 36px; } }
+
+.facts { margin: 0; }
+.factsTitle { margin: 0 0 18px; font-size: 20px; line-height: 28px; font-weight: 600; }
+.factsList { margin: 0; padding: 0; list-style: none; display: grid; gap: 18px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
+.factsList strong { display: block; color: var(--dsw-alias-label-primary); font-weight: 600; }
+.factsShot { display: block; width: 100%; height: auto; margin-top: 20px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); opacity: 0.92; }
+body[data-ds-dark-theme] .factsShot { filter: brightness(0.85); }

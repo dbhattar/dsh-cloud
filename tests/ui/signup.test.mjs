@@ -112,3 +112,49 @@ test('visiting a page while signed out, then signing in, returns to that page', 
   assert.equal(new URL(page.url()).search, '?view=full');
   await page.context().close();
 });
+
+test('on a wide screen the sign-in page explains what a sandbox is beside the card; on a phone that panel is gone and the form still fits', async (t) => {
+  if (!browser) return t.skip(why);
+  const page = await newPage(); // 1000 px wide
+  await page.goto(`${base}/gw/login`);
+  const facts = page.getByRole('region', { name: 'What is a sandbox?' });
+  await facts.waitFor();
+  const text = await facts.innerText();
+  for (const phrase of ['Your own, walled off', 'A real place to work', 'Kept for you', 'Careful with the web']) assert.ok(text.includes(phrase), `missing: ${phrase}`);
+  assert.equal(await facts.getByRole('listitem').count(), 4);
+  const card = await page.getByRole('main').boundingBox();
+  const side = await facts.boundingBox();
+  const half = 1000 / 2;
+  assert.ok(card.x + card.width <= half + 1, 'the card is inside the left half');
+  assert.ok(Math.abs((card.x + card.width / 2) - half / 2) < 4, 'and centred in it');
+  assert.ok(Math.abs((card.y + card.height / 2) - 400) < 6, 'and centred up and down');
+  const panel = await page.getByRole('complementary').boundingBox();
+  assert.ok(panel.x <= half + 1 && panel.x + panel.width >= 1000 - 1, 'the panel fills the right half');
+  assert.ok(panel.height >= 800 - 1, 'top to bottom');
+  assert.ok(side.x >= half, 'with the text inside it');
+
+  await page.setViewportSize({ width: 390, height: 700 });
+  assert.equal(await facts.isVisible(), false, 'hidden on a phone');
+  assert.equal(await page.getByRole('button', { name: 'Sign in' }).isVisible(), true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'no sideways scroll on a phone');
+  await page.context().close();
+});
+
+test('the sandbox preview image on the sign-in page loads, and on a phone the card is centred up and down', async (t) => {
+  if (!browser) return t.skip(why);
+  const page = await newPage();
+  const failed = [];
+  page.on('response', (r) => { if (r.url().includes('sandboxes-preview') && r.status() !== 200) failed.push(r.status()); });
+  await page.goto(`${base}/gw/login`);
+  const img = page.getByRole('img', { name: /sandbox dashboard/i });
+  await img.waitFor();
+  await page.waitForLoadState('networkidle');
+  assert.deepEqual(failed, []);
+  assert.ok(await img.evaluate((el) => el.complete && el.naturalWidth > 0), 'the image decoded');
+  await page.setViewportSize({ width: 390, height: 800 });
+  const box = await page.getByRole('main').boundingBox();
+  const above = box.y;
+  const below = 800 - (box.y + box.height);
+  assert.ok(Math.abs(above - below) < 6, `centred vertically (${above} above, ${below} below)`);
+  await page.context().close();
+});
