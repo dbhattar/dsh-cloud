@@ -1,0 +1,172 @@
+# Per-user domain ownership verification, allowed through egress once verified (ARTEX only)
+
+Related: [plan-phase-6.md](plan-phase-6.md) (D2, S6-14 to S6-16 — this document is the decided design for that slice),
+[research-artex.md](research-artex.md) (the `artex` sandbox kind), [design-pentest-auto-trigger.md](design-pentest-auto-trigger.md)
+(the single fixed `PENTEST_TARGET_HOST` this feature is meant to generalise, per account, without an operator editing `.env`).
+
+## Context
+
+Phase 6 already calls for this — a user declares a domain, proves they control it, and the egress proxy then lets their own
+sandbox reach it — and flagged it as "the largest piece of the phase," explicitly gated on deciding the verification method.
+That decision is made (below), so this document designs and sequences the actual build. It is a design document, not a status
+report: update it as the three stages below ship, and correct anything that turns out wrong once built.
+
+**What exploration found, confirmed by reading the real code (not assumed), 2026-12-20:**
+
+- The egress proxy (both the general one and ARTEX's) is **one shared container** today, attached to every user's network,
+  identifying a caller only by raw source IP (`egress-proxy/src/server.js:18`), reading its allowlist once from env vars at
+  process start (`egress-proxy/src/config.js`). Changing scope today means editing `.env` and recreating the container,
+  affecting every user of that proxy at once (`scripts/egress-scope.sh`).
+- There is **no channel at all** between the gateway and the egress proxy — zero outbound calls either direction in
+  `egress-proxy/src/`. Building one would be brand-new infrastructure.
+- The runner already has the exact mechanism this feature needs, just applied to ARTEX's target hosts, not a per-user domain
+  list: it labels a container with the host list it was created with (`TARGETS_LABEL`), and exposes a boolean
+  (`targetsCurrent`, `runner/src/server.js:134`) comparing that label to the current desired list; the **gateway**
+  (`SandboxManager`) is the one that decides to recreate a stale container, volumes kept, next time the sandbox is ensured.
+  This is the pattern this feature reuses, not reinvents.
+
+## Decisions (the owner's, 2026-12-20)
+
+1. **ARTEX sandboxes only.** `dsh` sandboxes default to open (any public host) and keep that behavior unchanged — this
+   feature does not touch them, now or by default later. Everything below is scoped to the ARTEX kind.
+2. Verification is **DNS TXT record only** — no well-known HTTP file. This matters structurally: the gateway never fetches a
+   URL the user names, so it needs no new SSRF-safe outbound-fetch helper (none exists today) and doesn't need to borrow the
+   egress proxy's own address-filtering logic.
+3. **One dedicated egress-proxy container per ARTEX sandbox**, replacing the shared singleton `egress-proxy-artex` is today,
+   **and fully automatic**: no `.env` edit, no manual restart. The moment DNS verification succeeds, the gateway itself
+   triggers the proxy-container swap (see "Automatic, not manual" below) — the account can use the domain within seconds,
+   without touching anything themselves.
+
+## Design
+
+### What a "verified domain" does
+
+ARTEX sandboxes already default to strict/deny-by-default scope (`EGRESS_SCOPE_STRICT=1`). A verified domain is simply added
+to that user's own proxy's allowlist, alongside the existing base list and (if the operator set one) `PENTEST_TARGET_HOST`.
+No behavior change for anyone until they verify a domain; no change at all to the `dsh` kind.
+
+### Gateway: domain declaration and verification (new)
+
+- **Store** (`gateway/src/db.js`): new table `verified_domains` (id, user_id, domain, status: `pending`/`verified`/`failed`,
+  challenge_token, created_at, verified_at, last_checked_at), indexed on `user_id` — modeled directly on the existing
+  `sandboxes`/`invites` tables (typed status enum like `inviteStatus`, `xOf(userId)` list method, `#check*` private
+  validators). In-place `ALTER TABLE`/`CREATE TABLE IF NOT EXISTS` migration, same as every other addition in `db.js`.
+- **Validation, up front** (defense in depth; the proxy's own address filter is still the real boundary, unchanged): strict
+  hostname syntax (the same bare-hostname shape already used for `pentest trigger`'s target host in `cli.js`), a small cap on
+  domains per account, no wildcards.
+- **Verification**: `dns.promises.resolveTxt('_dsh-verify.' + domain)`, looking for an exact `dsh-verify=<token>` value. A
+  random per-domain token is generated when the domain is declared. Rate-limited per account and per domain (a check is
+  itself a small DNS-amplification-style surface if left unlimited) and every attempt audited (`domain.declare`,
+  `domain.verify_attempt`, `domain.verified`, `domain.verify_failed`, `domain.revoke` — same shape as
+  `pentest.trigger`/`pentest.trigger_failed`).
+- **API** (`gateway/src/server.js`, following the `/gw/api/sandboxes` pattern exactly: session auth, same-origin check on
+  writes, a per-account rate limiter, JSON body size cap): `GET/POST /gw/api/domains` (list, declare), `POST
+  /gw/api/domains/:id/verify` (check now), `DELETE /gw/api/domains/:id` (retract).
+- **CLI** (`gateway/src/cli.js`), for support/ops, mirroring `kinds grant|revoke|list`: `domains list|revoke EMAIL ...`.
+- **A small account-facing page** (`gateway/web/src/pages/`, new `Domains.tsx` in the style of `SandboxGrid.tsx`): declare a
+  domain, see the TXT record to publish and its current status, retract it. Shown only to accounts with ARTEX access (same
+  gating as the kind grant itself).
+
+### Runner: one egress-proxy container per ARTEX sandbox (replaces the shared singleton, ARTEX only)
+
+- Today, `attachShared()` (`runner/src/network.js:86`) finds the one already-running shared proxy container and attaches it
+  to each new user network — for both kinds. This changes **only for the ARTEX kind**: instead of attaching the shared
+  `egress-proxy-artex`, the runner **creates a dedicated proxy container** for that user's ARTEX network, from the same
+  `egress-proxy` image, with its allowlist baked into its own env (`EGRESS_ALLOW_HOSTS`) at creation. `dsh`-kind networks
+  keep attaching the existing shared `egress-proxy` exactly as today — no change to that path at all. No change to
+  `egress-proxy/src/scope.js` or `filter.js` either way; only who computes the ARTEX list and how often a fresh container is
+  made for that kind.
+- The gateway computes the desired list (the kind's existing base/strict settings, unioned with that account's verified
+  domains) and passes it as a parameter on the **existing** sandbox create/ensure call it already makes to the runner
+  (`runner/src/spec.js`) — no new runner→gateway call, no new trust direction; the runner stays exactly as "the only holder
+  of the Docker socket," called only by the gateway, as `AGENTS.md` requires.
+- The runner labels the proxy container with a hash of the list it was created with, and exposes an `egressCurrent` boolean
+  on the sandbox status response, the same way `targetsCurrent` already works (`runner/src/server.js:134`). The gateway's
+  `SandboxManager` recreates only the stale proxy container (not the sandbox, not its volumes) when this is false —
+  identical shape to today's ARTEX target-host recreate.
+- Teardown: when a user's network is removed (`runner/src/network.js` network-removal path), the dedicated proxy container
+  is stopped and removed alongside it, instead of merely disconnected (today's shared container is never removed, only
+  disconnected).
+- A side benefit worth noting in the PR: this also shrinks blast radius generally — one user's scope mistake or a
+  compromised sandbox no longer shares a proxy process with every other user of that kind.
+
+### Automatic, not manual: no `.env` edit, no restart the user has to do
+
+This is a hard requirement, not a nice-to-have: **the account never touches `.env` and never has to stop or restart their
+own sandbox for a verified domain to start working.**
+
+- The gateway already decides, on its own, when a container is stale and recreates it — exactly as it already does for
+  ARTEX target-host changes today, driven by gateway logic, not a person.
+- The only gap to close is *timing*: today that recreate happens lazily, the next time the sandbox is ensured (e.g. next
+  login or start). This design adds one thing — the moment a domain's DNS TXT check succeeds, the verification handler
+  itself calls `manager.ensure()` (or the equivalent recreate-if-stale path) for that account's ARTEX sandbox
+  **immediately**, whether or not the sandbox is already running. If it's running, this recreates only the stale proxy
+  container (not the sandbox, not its volumes); if it's stopped, the next ordinary start already picks up the fresh list.
+- Net effect: the account declares a domain, publishes one DNS TXT record, and clicks "verify" (or waits for the periodic
+  check) — within seconds the domain is reachable from their already-running ARTEX sandbox. It never stops, recreates, or
+  loses data from the sandbox container or its volumes, and the person doing nothing further is the expected, tested path,
+  not a fallback.
+- Tests must cover this directly: declaring and verifying a domain **while the ARTEX sandbox is already running**, with no
+  other action taken, and confirming the domain becomes reachable without the test ever calling anything that looks like
+  "restart" or editing an env file.
+
+```mermaid
+flowchart TD
+    A["Account declares a domain<br/>POST /gw/api/domains"] --> B["Gateway stores it pending,<br/>generates a token,<br/>shows the TXT record to publish"]
+    B --> C["Account publishes<br/>_dsh-verify.DOMAIN TXT dsh-verify=TOKEN"]
+    C --> D["Account clicks verify<br/>POST /gw/api/domains/:id/verify"]
+    D --> E{"dns.resolveTxt matches?"}
+    E -- no --> F["status: failed<br/>audit: domain.verify_failed"]
+    E -- yes --> G["status: verified<br/>audit: domain.verified"]
+    G --> H["Gateway computes this account's<br/>allowlist (base + verified domains)"]
+    H --> I["manager.ensure() for the<br/>ARTEX sandbox, now, not lazily"]
+    I --> J{"Dedicated ARTEX<br/>proxy container stale?"}
+    J -- yes --> K["Runner recreates only<br/>the proxy container<br/>(sandbox + volumes untouched)"]
+    J -- no --> L["Nothing to do"]
+    K --> M["Domain reachable from the<br/>already-running ARTEX sandbox,<br/>within seconds"]
+    L --> M
+```
+
+### Sequencing (separate branches/PRs, per AGENTS.md)
+
+1. **Declaration and verification only** (gateway DB, API, CLI, audit, the account page). No egress effect yet — safe to
+   ship and test alone. Tests: Store unit tests, a fake-resolver unit test for the DNS TXT check, rate-limit tests, a
+   browser check of the new page.
+2. **Runner: per-sandbox proxy container for ARTEX only**, behavior-preserving (each ARTEX user's dedicated proxy gets
+   exactly the same base list the shared one would give today — no verified domains wired in yet; `dsh` untouched). Tests:
+   Docker cases that an ARTEX sandbox gets its own proxy, two ARTEX users' proxies are genuinely independent, teardown
+   removes it, `dsh` sandboxes still attach the unchanged shared proxy, the existing egress-proxy/isolation suites still
+   pass.
+3. **Wire them together**: gateway unions verified domains into the list it passes to the runner for ARTEX sandboxes, and
+   the verification handler calls `manager.ensure()` immediately on success (see "Automatic, not manual" above), not only
+   on the next lazy ensure. Tests: a Docker case that a domain verified **while the sandbox is already running** becomes
+   reachable with no other action taken; a verified domain is reachable and nothing else is for that account; an unverified
+   or revoked domain is refused; a neighbor account is unaffected; `dsh` behavior is unchanged throughout.
+
+This document covers all three stages up front because they share one design; update the "Status" line below as each ships,
+rather than splitting the document per stage.
+
+**Status (2026-12-20):** stage 1 (declaration and verification, no egress effect) is built on `feature/verified-domains-declare`: `gateway/src/domains.js`, the `verified_domains` table, the API, `scripts/domains.sh`, the `/gw/domains` page. Verified: unit tests (`tests/gateway/domains*.test.mjs`) with a fake resolver. The page was driven in headless Chromium on macOS (`tests/ui/domains.test.mjs`: add, record shown, check before and after publishing, remove, and an account without ARTEX redirected). Not verified: a real DNS lookup against a live record (the resolver is `dns.promises.resolveTxt`, read in source, never run against a real zone here). Stages 2 and 3 are not started.
+
+### Left out of this design, deliberately
+
+- The full "engagement" concept from S6-14 (client name, authorization reference, dates, address ranges) — the user asked
+  for domain verification specifically; a bare per-user domain list is simpler and sufficient for this.
+- Re-verification over time (catching a domain changing hands after the TXT record is removed) — noted as a later
+  improvement, not core to a first version.
+- Any admin-facing view of all accounts' verified domains — useful later for abuse review, not required to satisfy the two
+  things asked for here.
+
+## Verification
+
+- `tests/run.sh unit` after each of the three stages above.
+- Docker suites in `tests/egress-proxy/`, `tests/runner/`, and `tests/phase4` (isolation): updated for per-sandbox proxy
+  containers rather than a shared one; new cases for verified-domain reachability and cross-account isolation, in the style
+  of `tests/egress-proxy/scope-limits.test.mjs`.
+- A browser check of the new Domains page as a real user: declare a domain, see the TXT instructions, verify, see status
+  change.
+- Think-like-an-attacker pass before calling it done: who can declare/verify a domain for an account that isn't theirs
+  (session-scoped, should be impossible); what happens with a hostile domain string (oversized, control characters, a name
+  that resolves to a private address — still refused downstream by the unchanged proxy filter); whether the verify-check
+  endpoint can be hammered as a DNS-lookup oracle (rate-limited, audited); whether one account's declared domain can ever
+  reach another account's sandbox (no — each proxy container is created from that one account's own computed list only).

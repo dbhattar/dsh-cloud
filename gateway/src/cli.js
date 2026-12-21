@@ -4,6 +4,7 @@
 //   node src/cli.js invite list | invite revoke ID
 //   node src/cli.js admin grant EMAIL | admin revoke EMAIL | admin list   (see scripts/make-admin.sh)
 //   node src/cli.js kinds grant EMAIL KIND | kinds revoke EMAIL KIND | kinds list [EMAIL]   (see scripts/kinds.sh)
+//   node src/cli.js domains list [EMAIL] | domains revoke EMAIL DOMAIN   (the domains accounts declared and verified; docs/design-verified-domains.md)
 //   node src/cli.js pentest trigger EMAIL TARGET_HOST [--timeout SECONDS]   (see scripts/pentest-trigger.sh, docs/design-pentest-auto-trigger.md)
 //   node src/cli.js audit [--user ID] [--event NAME|PREFIX.] [--since 24h|7d] [--limit N] [--json]
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import { normalizeEmail } from './auth.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 import { loadConfig } from './config.js';
 import { Store } from './db.js';
+import { cleanDomain } from './domains.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { LlmProxyClient } from './llm.js';
@@ -97,6 +99,23 @@ if (area === 'invite' && action === 'create') {
   const rows = store.db.prepare(`SELECT id, email, kinds FROM users WHERE kinds != '' ${email ? 'AND email = ?' : ''} ORDER BY id`).all(...(email ? [email] : []));
   for (const r of rows) console.log(`user ${r.id}  ${r.email}  ${r.kinds.split(',').join(', ')}`);
   if (!rows.length) console.log('no account has an extra kind: scripts/kinds.sh grant EMAIL KIND');
+} else if (area === 'domains' && action === 'list') {
+  const email = rest[0] ? normalizeEmail(rest[0]) : null;
+  const owner = email ? store.userByEmail(email) : null;
+  if (rest[0] && !owner) (console.error(`no account with the email "${rest[0]}"`), process.exit(1));
+  const rows = store.db.prepare(`SELECT d.user_id, u.email, d.domain, d.status, d.verified_at FROM verified_domains d JOIN users u ON u.id = d.user_id ${owner ? 'WHERE d.user_id = ?' : ''} ORDER BY d.user_id, d.id`).all(...(owner ? [owner.id] : []));
+  for (const r of rows) console.log(`user ${r.user_id}  ${r.email}  ${r.domain}  ${r.status}${r.verified_at ? ` ${new Date(r.verified_at).toISOString().slice(0, 16).replace('T', ' ')}` : ''}`);
+  if (!rows.length) console.log('no domains declared');
+} else if (area === 'domains' && action === 'revoke') {
+  const email = normalizeEmail(rest[0] ?? '');
+  const domain = cleanDomain(String(rest[1] ?? ''));
+  if (!email || !domain) (console.error('usage: domains revoke EMAIL DOMAIN'), process.exit(2));
+  const user = store.userByEmail(email);
+  const row = user ? store.domainsOf(user.id).find((d) => d.domain === domain) : null;
+  if (!row) (console.error(`${email} has no domain "${domain}" (see: domains list ${email})`), process.exit(1));
+  store.removeDomain(user.id, row.id);
+  store.addAudit({ event: 'domain.revoke', userId: user.id, detail: { domainId: row.id, domain, via: 'cli' } });
+  console.log(`removed ${domain} from ${email}`);
 } else if (area === 'pentest' && action === 'trigger') {
   const email = normalizeEmail(rest[0] ?? '');
   const targetHost = String(rest[1] ?? '').trim();
@@ -137,6 +156,6 @@ if (area === 'invite' && action === 'create') {
     else console.log(`${new Date(r.ts).toISOString().slice(0, 19).replace('T', ' ')}  ${r.event.padEnd(18)} user=${String(r.userId ?? '-').padEnd(4)} ip=${String(r.ip ?? '-').padEnd(15)} ${Object.keys(r.detail).length ? JSON.stringify(r.detail) : ''}`);
   }
 } else {
-  console.error('usage: cli.js admin grant EMAIL | admin revoke EMAIL | admin list | kinds grant|revoke EMAIL KIND | kinds list [EMAIL] | mail test ADDRESS | invite create [count] [--note TEXT] [--days N] [--link] [--email ADDRESS] | invite list | invite revoke ID | pentest trigger EMAIL TARGET_HOST [--timeout SECONDS] | audit [--user ID] [--event NAME] [--since 24h] [--limit N] [--json]');
+  console.error('usage: cli.js admin grant EMAIL | admin revoke EMAIL | admin list | kinds grant|revoke EMAIL KIND | kinds list [EMAIL] | mail test ADDRESS | invite create [count] [--note TEXT] [--days N] [--link] [--email ADDRESS] | invite list | invite revoke ID | domains list [EMAIL] | domains revoke EMAIL DOMAIN | pentest trigger EMAIL TARGET_HOST [--timeout SECONDS] | audit [--user ID] [--event NAME] [--since 24h] [--limit N] [--json]');
   process.exit(2);
 }

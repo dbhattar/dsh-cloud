@@ -6,11 +6,12 @@ import { Audit } from './audit.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
-import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
+import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
 import { SandboxError } from './db.js';
+import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
 const COOKIE = 'gw_session';
@@ -26,7 +27,7 @@ const INVITE_MESSAGES = {
 };
 const ASSET_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
-export function createGateway({ cfg, store, manager, kinds = KINDS, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
+export function createGateway({ cfg, store, manager, domainResolver, kinds = KINDS, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
   setAnalytics(cfg.gaMeasurementId);
   const mail = createMailFlows({ cfg, store, mailer, audit });
   // Admin-editable settings: the stored overrides are applied to cfg now, and again on every change (policy.js).
@@ -39,6 +40,9 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   const loginEmailLimiter = new RateLimiter(cfg.loginMaxPerEmail ?? 30, 60 * 60 * 1000);
   const feedbackLimiter = new RateLimiter(10, 60 * 60 * 1000);
   const sandboxWriteLimiter = new RateLimiter(Math.max(1, cfg.sandboxWritesPerMinute ?? 30), 60 * 1000); // per account: each create, delete and switch makes the runner do real work
+  const domainWriteLimiter = new RateLimiter(20, 60 * 1000); // per account: every declare, check and removal
+  const domainCheckLimiter = new RateLimiter(10, 10 * 60 * 1000); // per account and domain: each check is a DNS lookup made on the caller's behalf
+  const domainCheckAccountLimiter = new RateLimiter(60, 60 * 60 * 1000); // per account across all its domains
   const signupLimiter = new RateLimiter(10, 60 * 60 * 1000);
   const inviteLookupLimiter = new RateLimiter(30, 60 * 60 * 1000); // checks of an invite link, per address
   const forgotLimiter = new RateLimiter(5, 60 * 60 * 1000); // reset requests, per address of the caller (every request counts)
@@ -46,7 +50,7 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
   const resetLimiter = new RateLimiter(20, 60 * 60 * 1000); // looks at and uses of a reset link, per address of the caller
   // Each limiter only ever forgot a key when that same key was asked about again, so keys minted by a caller (an email per request)
   // stayed for ever. A timer sweeps them (and each limiter caps its own size).
-  const limiters = [sandboxWriteLimiter, loginLimiter, loginIpLimiter, loginEmailLimiter, feedbackLimiter, signupLimiter, inviteLookupLimiter, forgotLimiter, waitlistLimiter, resetLimiter];
+  const limiters = [domainWriteLimiter, domainCheckLimiter, domainCheckAccountLimiter, sandboxWriteLimiter, loginLimiter, loginIpLimiter, loginEmailLimiter, feedbackLimiter, signupLimiter, inviteLookupLimiter, forgotLimiter, waitlistLimiter, resetLimiter];
   const sweeper = setInterval(() => limiters.forEach((l) => l.sweep()), 5 * 60 * 1000);
   sweeper.unref();
 
@@ -106,6 +110,11 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, kindLabel: Object.hasOwn(kinds, sb.kind) ? kinds[sb.kind].label : sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
     };
   }
+
+  const DOMAIN_STATUS = { not_found: 404, duplicate: 409, limit: 409, invalid_domain: 400, rate_limited: 429, bad_request: 400, forbidden: 403 };
+  /** What the browser is shown of a domain: the record to publish while it is pending or failed. The token is the account's own and not secret from it. */
+  const domainItem = (d) => ({ id: d.id, domain: d.domain, status: d.status, createdAt: d.createdAt, verifiedAt: d.verifiedAt, lastCheckedAt: d.lastCheckedAt, txtName: txtName(d.domain), txtValue: d.status === 'verified' ? null : txtValue(d.token) });
+  const domainView = (user) => ({ label: TXT_LABEL, domains: store.domainsOf(user.id).map(domainItem) });
 
   const channel = new ChannelClient({ manager, cfg, log });
   const channelBusy = new Set(); // user ids with a spike message in flight
@@ -387,6 +396,12 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       if (!gridUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/sandboxes')}` });
       return send(res, 200, sandboxesPage({ email: gridUser.email, workspaceName: cfg.workspaceName }), { 'cache-control': 'no-store' });
     }
+    if (path === '/gw/domains' && req.method === 'GET') {
+      const domUser = userOf(req);
+      if (!domUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/domains')}` });
+      if (!kindsFor(domUser).includes('artex')) return send(res, 303, '', { location: SANDBOXES_PAGE });
+      return send(res, 200, domainsPage({ email: domUser.email }), { 'cache-control': 'no-store' });
+    }
     if (path === '/gw/feedback') {
       const fbUser = userOf(req);
       if (!fbUser) return send(res, 303, '', { location: '/gw/login' });
@@ -481,6 +496,61 @@ export function createGateway({ cfg, store, manager, kinds = KINDS, log = consol
       return json(res, 202, manager.status(activeOf(user)));
     }
 
+    const domainRoute = /^\/gw\/api\/domains(?:\/([1-9][0-9]{0,15})(\/verify)?)?$/.exec(path);
+    if (domainRoute) {
+      const id = domainRoute[1] ? Number(domainRoute[1]) : null;
+      try {
+        // Only accounts the operator granted ARTEX to hold domains; the answer for everyone else is the same as for a route that does not exist.
+        if (!kindsFor(user).includes('artex')) return json(res, 404, { error: 'not found' });
+        const key = String(user.id);
+        if (req.method !== 'GET') {
+          if (domainWriteLimiter.blocked(key)) {
+            if (domainWriteLimiter.firstBlock(key)) audit.record('domain.rate_limited', { userId: user.id, ip: clientIp(req) });
+            throw new DomainError('rate_limited', 'Too many changes in a short time. Wait a minute and try again.');
+          }
+          domainWriteLimiter.fail(key);
+        }
+        if (id === null && req.method === 'GET') return json(res, 200, domainView(user));
+        if (id === null && req.method === 'POST') {
+          let body;
+          try { body = await readJson(req); } catch { throw new DomainError('bad_request', 'The request body must be a JSON object of up to 4 KB.'); }
+          if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new DomainError('bad_request', 'The request body must be a JSON object.');
+          const made = store.declareDomain(user.id, body.domain);
+          audit.record('domain.declare', { userId: user.id, domainId: made.id, domain: made.domain, ip: clientIp(req) });
+          return json(res, 201, { domain: made.id, ...domainView(user) });
+        }
+        if (id !== null && domainRoute[2] && req.method === 'POST') {
+          const d = store.domainOf(user.id, id);
+          if (!d) throw new DomainError('not_found', 'No such domain.');
+          if (d.status !== 'verified') {
+            const ckey = `${user.id}:${id}`;
+            if (domainCheckLimiter.blocked(ckey) || domainCheckAccountLimiter.blocked(key)) {
+              if (domainCheckLimiter.firstBlock(ckey)) audit.record('domain.rate_limited', { userId: user.id, domainId: id, ip: clientIp(req) });
+              throw new DomainError('rate_limited', 'Too many checks for now. DNS changes can take a few minutes to appear; try again shortly.');
+            }
+            domainCheckLimiter.fail(ckey);
+            domainCheckAccountLimiter.fail(key);
+            const result = await checkTxt(d.domain, d.token, domainResolver);
+            if (result === 'error') {
+              audit.record('domain.verify_attempt', { userId: user.id, domainId: id, domain: d.domain, result, ip: clientIp(req) });
+              throw new DomainError('bad_request', 'The DNS lookup did not complete. Try again in a moment.');
+            }
+            const after = store.markDomainChecked(user.id, id, result === 'match');
+            audit.record(after.status === 'verified' ? 'domain.verified' : 'domain.verify_failed', { userId: user.id, domainId: id, domain: d.domain, ip: clientIp(req) });
+          }
+          return json(res, 200, domainView(user));
+        }
+        if (id !== null && !domainRoute[2] && req.method === 'DELETE') {
+          const d = store.domainOf(user.id, id);
+          store.removeDomain(user.id, id);
+          audit.record('domain.revoke', { userId: user.id, domainId: id, domain: d?.domain, ip: clientIp(req) });
+          return json(res, 200, domainView(user));
+        }
+      } catch (e) {
+        if (e instanceof DomainError) return json(res, DOMAIN_STATUS[e.code] ?? 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
     const sbRoute = /^\/gw\/api\/sandboxes(?:\/([1-9][0-9]{0,15})(\/activate)?)?$/.exec(path);
     if (sbRoute) {
       const id = sbRoute[1] ? Number(sbRoute[1]) : null;

@@ -47,6 +47,11 @@ export function sandboxesPage({ email, workspaceName = 'Workspace' }) {
   return render('Your sandboxes', { page: 'sandboxes', email, workspaceName });
 }
 
+/** Authenticated top-level page: the domains an account declares and proves it controls (web/src/pages/Domains.tsx); data from /gw/api/domains. */
+export function domainsPage({ email }) {
+  return render('Your domains', { page: 'domains', email });
+}
+
 /**
  * Sign-in and sign-up page. `invite` is `{ code, status }` when the page was opened from an invite link or a sign-up failed on
  * the code; `next` is a vetted path to return to after signing in; `email` refills the form after a failure; `mode` picks which
