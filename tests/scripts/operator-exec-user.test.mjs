@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const root = (p) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
 
 test('every operator script that runs the gateway CLI execs as the node user', () => {
-  for (const f of ['invite.sh', 'audit.sh', 'make-admin.sh', 'mail-test.sh', 'kinds.sh']) {
+  for (const f of ['invite.sh', 'audit.sh', 'make-admin.sh', 'mail-test.sh', 'kinds.sh', 'domains.sh']) {
     const lines = readFileSync(root(`scripts/${f}`), 'utf8').split('\n').filter((l) => /docker exec\b/.test(l) && !l.trim().startsWith('#'));
     assert.ok(lines.length > 0, f);
     for (const l of lines) assert.match(l, /docker exec -u node /, `${f}: ${l.trim()}`);

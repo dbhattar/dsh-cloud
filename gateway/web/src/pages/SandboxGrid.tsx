@@ -98,7 +98,7 @@ export function SandboxGrid({ email }: { email: string; workspaceName?: string |
         <div className={styles.titleRow}>
           <div>
             <h1 className={styles.title}>Your sandboxes</h1>
-            {view && <p className={styles.fine}>{view.maxSandboxes !== null ? `${count} of ${view.maxSandboxes}` : count}{view.maxRunning === 1 && count > 1 ? ' · one runs at a time' : ''}</p>}
+            {view && <p className={styles.fine}>{view.maxSandboxes !== null ? `${count} of ${view.maxSandboxes}` : count}{view.maxRunning === 1 && count > 1 ? ' · one runs at a time' : ''}{kinds.some((k) => k.id === 'artex') && <> · <a href="/gw/domains">Domains</a></>}</p>}
           </div>
           {view && <Button className={styles.newButton} disabled={atLimit || opening !== null} onClick={() => start({ kind: 'create' })}>New sandbox</Button>}
         </div>

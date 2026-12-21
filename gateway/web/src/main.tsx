@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { startAnalytics } from './analytics.ts';
 import { readBoot } from './boot.ts';
 import { Admin } from './pages/Admin.tsx';
+import { Domains } from './pages/Domains.tsx';
 import { Feedback } from './pages/Feedback.tsx';
 import { Launching } from './pages/Launching.tsx';
 import { Login } from './pages/Login.tsx';
@@ -40,6 +41,7 @@ function App() {
     case 'launching': return <Launching {...boot} />;
     case 'shell': return <Shell {...boot} />;
     case 'sandboxes': return <SandboxGrid {...boot} />;
+    case 'domains': return <Domains {...boot} />;
     case 'admin': return <Admin {...boot} />;
   }
 }

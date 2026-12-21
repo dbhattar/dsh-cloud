@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { hashToken, newSessionToken } from './auth.js';
+import { DomainError, MAX_DOMAINS_PER_USER, cleanDomain } from './domains.js';
 
 /**
  * Sandbox ids (docs/plan-multi-sandbox.md). A user's first sandbox has the SAME id as the user, so every container, volume and
@@ -38,6 +39,17 @@ export function cleanSandboxName(name) {
   const n = name.replace(/\s+/g, ' ').trim();
   return n.length >= 1 && n.length <= SANDBOX_NAME_MAX && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(n) ? n : null;
 }
+
+const domainRow = (r) => ({
+  id: Number(r.id),
+  userId: Number(r.user_id),
+  domain: r.domain,
+  status: r.status, // pending, verified or failed
+  token: r.challenge_token,
+  createdAt: r.created_at,
+  verifiedAt: r.verified_at ?? null,
+  lastCheckedAt: r.last_checked_at ?? null,
+});
 
 const accountRow = (r) => ({ id: Number(r.id), email: r.email, createdAt: r.created_at, isAdmin: r.is_admin === 1, suspendedAt: r.suspended_at ?? null, lastActive: r.last_active ?? null });
 
@@ -115,6 +127,18 @@ export class Store {
         used_by INTEGER REFERENCES users(id),
         used_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS verified_domains (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        domain TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        challenge_token TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        verified_at INTEGER,
+        last_checked_at INTEGER,
+        UNIQUE (user_id, domain)
+      );
+      CREATE INDEX IF NOT EXISTS verified_domains_user ON verified_domains (user_id);
     `);
     // Columns added after the first release: add them to databases that predate them.
     const columns = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
@@ -373,6 +397,47 @@ export class Store {
   }
   userByEmail(email) {
     return this.db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  }
+
+  // ---- domains an account has declared and may prove it controls (docs/design-verified-domains.md) ----
+
+  /** One account's domains, oldest first. */
+  domainsOf(userId) {
+    return this.db.prepare('SELECT * FROM verified_domains WHERE user_id = ? ORDER BY created_at, id').all(userId).map(domainRow);
+  }
+  /** The account's verified domains only, sorted: what its sandbox's egress scope may add. */
+  verifiedDomainsOf(userId) {
+    return this.db.prepare("SELECT domain FROM verified_domains WHERE user_id = ? AND status = 'verified' ORDER BY domain").all(userId).map((r) => r.domain);
+  }
+  /** One of the account's own domains, or null: another account's id is the same answer as an id that does not exist. */
+  domainOf(userId, id) {
+    const r = this.db.prepare('SELECT * FROM verified_domains WHERE id = ? AND user_id = ?').get(id, userId);
+    return r ? domainRow(r) : null;
+  }
+  /** Declare a domain: pending, with a new random token to publish in DNS. */
+  declareDomain(userId, domain, now = Date.now()) {
+    const clean = cleanDomain(domain);
+    if (clean === null) throw new DomainError('invalid_domain', 'Enter a plain domain name such as app.example.org (no scheme, port, path or wildcard).');
+    if (this.domainsOf(userId).length >= MAX_DOMAINS_PER_USER) throw new DomainError('limit', `You can hold up to ${MAX_DOMAINS_PER_USER} domains. Remove one to add another.`);
+    try {
+      const r = this.db.prepare('INSERT INTO verified_domains (user_id, domain, challenge_token, created_at) VALUES (?, ?, ?, ?)').run(userId, clean, randomBytes(16).toString('hex'), now);
+      return this.domainOf(userId, Number(r.lastInsertRowid));
+    } catch (e) {
+      if (/UNIQUE/i.test(String(e?.message))) throw new DomainError('duplicate', 'You have already added that domain.');
+      throw e;
+    }
+  }
+  /** Record the result of a check ('verified' or 'failed'). A domain that is verified stays so unless it is removed. */
+  markDomainChecked(userId, id, ok, now = Date.now()) {
+    const d = this.domainOf(userId, id);
+    if (!d) throw new DomainError('not_found', 'No such domain.');
+    if (d.status === 'verified') return d;
+    this.db.prepare('UPDATE verified_domains SET status = ?, verified_at = ?, last_checked_at = ? WHERE id = ?').run(ok ? 'verified' : 'failed', ok ? now : null, now, id);
+    return this.domainOf(userId, id);
+  }
+  /** Remove a domain (verified or not): it stops being allowed from the next time the account's scope is computed. */
+  removeDomain(userId, id) {
+    if (this.db.prepare('DELETE FROM verified_domains WHERE id = ? AND user_id = ?').run(id, userId).changes === 0) throw new DomainError('not_found', 'No such domain.');
   }
   createSession(userId, ttlSeconds) {
     const token = newSessionToken();
