@@ -97,18 +97,26 @@ own sandbox for a verified domain to start working.**
 
 - The gateway already decides, on its own, when a container is stale and recreates it — exactly as it already does for
   ARTEX target-host changes today, driven by gateway logic, not a person.
-- The only gap to close is *timing*: today that recreate happens lazily, the next time the sandbox is ensured (e.g. next
-  login or start). This design adds one thing — the moment a domain's DNS TXT check succeeds, the verification handler
-  itself calls `manager.ensure()` (or the equivalent recreate-if-stale path) for that account's ARTEX sandbox
-  **immediately**, whether or not the sandbox is already running. If it's running, this recreates only the stale proxy
-  container (not the sandbox, not its volumes); if it's stopped, the next ordinary start already picks up the fresh list.
-- Net effect: the account declares a domain, publishes one DNS TXT record, and clicks "verify" (or waits for the periodic
-  check) — within seconds the domain is reachable from their already-running ARTEX sandbox. It never stops, recreates, or
-  loses data from the sandbox container or its volumes, and the person doing nothing further is the expected, tested path,
-  not a fallback.
-- Tests must cover this directly: declaring and verifying a domain **while the ARTEX sandbox is already running**, with no
-  other action taken, and confirming the domain becomes reachable without the test ever calling anything that looks like
-  "restart" or editing an env file.
+- **What changed from the first draft of this section (found while building stage 3).** Allowing a name at the proxy is
+  not enough: ARTEX will not scan a name the sandbox cannot resolve, nothing resolves names on a sandbox's internal
+  network (there is no resolver, and gVisor cannot use Docker's embedded DNS), and `/etc/hosts` is fixed when a
+  container is created. So a newly verified name reaches an already-running sandbox only if the sandbox container is
+  made again. The draft said the sandbox is never recreated; that was wrong, and it would have left the person with a
+  domain that is "allowed" and still unreachable.
+- What is built: the moment a TXT check succeeds, the gateway (`SandboxManager.syncEgress`) (1) puts the account's
+  verified domains on the account's own proxy immediately (`PUT /v1/sandboxes/:id/egress`; the runner replaces that
+  proxy on the same address), and (2) if the ARTEX sandbox is running and **not busy**, restarts it (the existing
+  `restart`, volumes kept) so the new container has the name in `/etc/hosts` and in its targets label. A **busy**
+  sandbox (a model call or CPU in the last `BUSY_SIGNAL_SECONDS`) is left running so a scan in progress is not cut; it
+  is allowed at the proxy at once and gets the name at its next start, when the existing "targets changed" rule in
+  `#start` recreates it. A stopped sandbox is not started by a sync. Removing a domain updates the proxy at once and
+  restarts nothing: the gate is the proxy, and a name left in `/etc/hosts` reaches nothing.
+- Also, every start sets the list again (`setEgress` before `runner.start`), and a start fails if it cannot, so a
+  removal that could not be pushed (runner down at that moment, audited as `domain.egress_sync_failed`) is applied the
+  next time the sandbox starts and never silently skipped on a start.
+- Net effect: the account declares a domain, publishes one TXT record and clicks verify; within seconds the proxy allows
+  it and, when the sandbox is idle, the sandbox has been restarted with the name. No `.env` edit and no manual restart.
+  The one case that needs patience is a busy sandbox, which picks the name up after it goes idle and restarts.
 
 ```mermaid
 flowchart TD
@@ -118,13 +126,13 @@ flowchart TD
     D --> E{"dns.resolveTxt matches?"}
     E -- no --> F["status: failed<br/>audit: domain.verify_failed"]
     E -- yes --> G["status: verified<br/>audit: domain.verified"]
-    G --> H["Gateway computes this account's<br/>allowlist (base + verified domains)"]
-    H --> I["manager.ensure() for the<br/>ARTEX sandbox, now, not lazily"]
-    I --> J{"Dedicated ARTEX<br/>proxy container stale?"}
-    J -- yes --> K["Runner recreates only<br/>the proxy container<br/>(sandbox + volumes untouched)"]
-    J -- no --> L["Nothing to do"]
-    K --> M["Domain reachable from the<br/>already-running ARTEX sandbox,<br/>within seconds"]
-    L --> M
+    G --> H["syncEgress: PUT the account's verified<br/>domains to the runner, which replaces<br/>this account's own proxy"]
+    H --> I{"Sandbox running<br/>and not busy?"}
+    I -- yes --> K["restart: new container with the name<br/>in /etc/hosts, volumes kept"]
+    I -- busy --> L["Left running; the name follows<br/>at its next start"]
+    I -- stopped --> L
+    K --> M["Domain reachable from the<br/>ARTEX sandbox, within seconds"]
+    L --> N["Allowed at the proxy now;<br/>resolvable after the next start"]
 ```
 
 ### Sequencing (separate branches/PRs, per AGENTS.md)
@@ -137,16 +145,17 @@ flowchart TD
    Docker cases that an ARTEX sandbox gets its own proxy, two ARTEX users' proxies are genuinely independent, teardown
    removes it, `dsh` sandboxes still attach the unchanged shared proxy, the existing egress-proxy/isolation suites still
    pass.
-3. **Wire them together**: gateway unions verified domains into the list it passes to the runner for ARTEX sandboxes, and
-   the verification handler calls `manager.ensure()` immediately on success (see "Automatic, not manual" above), not only
-   on the next lazy ensure. Tests: a Docker case that a domain verified **while the sandbox is already running** becomes
+3. **Wire them together**: the gateway passes the account's verified domains to the runner for its ARTEX sandbox (create,
+   status and a `PUT` route), and the verification handler calls `syncEgress` immediately on success (see "Automatic, not
+   manual" above), not only on the next start. Built as `PUT /v1/sandboxes/:id/egress` plus `syncEgress`, not
+   `manager.ensure()`, so that a sandbox which is stopped is not started by a verification. Tests: a Docker case that a domain verified **while the sandbox is already running** becomes
    reachable with no other action taken; a verified domain is reachable and nothing else is for that account; an unverified
    or revoked domain is refused; a neighbor account is unaffected; `dsh` behavior is unchanged throughout.
 
 This document covers all three stages up front because they share one design; update the "Status" line below as each ships,
 rather than splitting the document per stage.
 
-**Status (2026-12-20):** stage 1 (declaration and verification, no egress effect) is merged (#114): `gateway/src/domains.js`, the `verified_domains` table, the API, `scripts/domains.sh`, the `/gw/domains` page. Stage 2 (a proxy container of its own for each ARTEX sandbox, same behavior as the shared one) is built on `feature/artex-dedicated-egress-proxy`: `runner/src/egress.js`, `runner/src/network.js`, the shared `egress-proxy-artex` compose service removed, `scripts/egress-scope.sh --artex` now restarts the runner. Verified: unit tests with an in-memory daemon (`tests/runner/artex-dedicated-proxy.test.mjs`, `kind-networks`), the compose and script tests, `docker compose config` parses. **Not verified in this document's first version: anything against a real Docker daemon** (`tests/phase4/artex-dedicated-proxy.test.mjs` is written for it; see the pull request for whether it was run), idle memory of N proxies (each is limited to 512 MB, typically 20 to 120 MB, not measured here), and a real ARTEX scan through a dedicated proxy. Stage 3 is not started.
+**Status (2026-12-20):** stage 1 (declaration and verification, no egress effect) is merged (#114): `gateway/src/domains.js`, the `verified_domains` table, the API, `scripts/domains.sh`, the `/gw/domains` page. Stage 2 (a proxy container of its own for each ARTEX sandbox, same behavior as the shared one) is built on `feature/artex-dedicated-egress-proxy`: `runner/src/egress.js`, `runner/src/network.js`, the shared `egress-proxy-artex` compose service removed, `scripts/egress-scope.sh --artex` now restarts the runner. Verified: unit tests with an in-memory daemon (`tests/runner/artex-dedicated-proxy.test.mjs`, `kind-networks`), the compose and script tests, `docker compose config` parses. **Not verified in this document's first version: anything against a real Docker daemon** (`tests/phase4/artex-dedicated-proxy.test.mjs` is written for it; see the pull request for whether it was run), idle memory of N proxies (each is limited to 512 MB, typically 20 to 120 MB, not measured here), and a real ARTEX scan through a dedicated proxy. 
 
 **Decisions made while building stage 2.** The runner, not compose, owns these containers (it already owns every sandbox's network and containers, and compose cannot make one per sandbox). They carry no `dsh-cloud.role` label, because `attachShared` attaches every container with a role label to every network of that kind. They are not stopped when the sandbox stops: the network persists, so does the proxy (about one small process per ARTEX sandbox; reconcile would otherwise need to know whether the sandbox runs). A setting is the operator's, read at the runner's start, so changing it (`scripts/egress-scope.sh --artex`) restarts the runner and every proxy is replaced within about 15 seconds; this is the same "stale, replace, keep the data" pattern as `TARGETS_LABEL`, with a hash label. The proxy is created from an environment the runner builds, never from a request.
 
@@ -174,3 +183,12 @@ rather than splitting the document per stage.
   that resolves to a private address — still refused downstream by the unchanged proxy filter); whether the verify-check
   endpoint can be hammered as a DNS-lookup oracle (rate-limited, audited); whether one account's declared domain can ever
   reach another account's sandbox (no — each proxy container is created from that one account's own computed list only).
+
+**Status, stage 3 (2026-12-20, branch `feature/verified-domains-egress`):** built. Runner: `common/hostname.js` (one exact-DNS-name check shared by gateway and runner), `buildProxySpec(cfg, id, extraHosts)`, `Networks.setProxyHosts`, create body `egressHosts`, `GET ...?egressHosts=`, `PUT /v1/sandboxes/:id/egress`; the account's hosts are also scan targets (resolved into `/etc/hosts` and the targets label). Gateway: `RunnerClient.setEgress`, `SandboxManager.egressHostsOf` and `syncEgress`, calls from the verify and remove handlers and from `cli.js domains revoke`. Verified: unit tests with in-memory fakes (`tests/runner/artex-egress-hosts.test.mjs`, `tests/gateway/domain-egress.test.mjs`), with two defences (the list set before start, the busy guard) shown to fail their tests when removed. **Not verified: anything against a real Docker daemon or a real ARTEX scan of a verified name** (the stage 2 live test does not cover extras yet), DNS rebinding between verification and use (the runner resolves a name once, when the container is made, and refuses private and metadata addresses; the proxy filters again per connection), and the behaviour of a verified name whose address later changes (it stays pinned in `/etc/hosts` until the next recreate).
+
+**Decisions and limits of stage 3.**
+- Exact names only. Verifying `app.example.org` allows `app.example.org`, not its subdomains and not the apex; a wildcard cannot be declared.
+- At most 10 hosts per proxy (a runner limit, equal to the per-account cap); the runner re-checks every host as an exact lower-case DNS name before it reaches an environment variable, so a compromised gateway cannot inject an option or a list separator.
+- A proxy made by stage 2 has the same settings hash when the account has no domains, so upgrading replaces no proxy. The extras live in a label (`dsh-cloud.egress-extra`); when the runner is asked to ensure a proxy without a list (reconcile, a start), it keeps the list the proxy already has instead of wiping it.
+- If the gateway cannot reach the runner when a domain is verified, the person still gets their answer, `domain.egress_sync_failed` is audited, and the list is pushed again at the next start of the sandbox. A removal that fails that way keeps the name allowed until then; this is the one place where "revoke" is not immediate, and `domains revoke` says so and exits non-zero. Not built: a background retry.
+- The harness (`dsh`) kind is untouched: it has no dedicated proxy and `egressHosts` is refused for it.

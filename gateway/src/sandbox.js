@@ -27,7 +27,8 @@ const DISK_HOT_SECONDS = 30; // check this often while someone is within 20% of 
 const refused = (message) => Object.assign(new Error(message), { final: true });
 
 export class SandboxManager {
-  constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '', kindOf = () => DEFAULT_KIND, kinds = KINDS, ownerOf = (id) => id, sandboxIdsOf = (userId) => [userId] }) {
+  constructor({ runner, cfg, log = console.log, llm = null, audit = { record() {} }, volumeKeyOf = () => '', kindOf = () => DEFAULT_KIND, kinds = KINDS, ownerOf = (id) => id, sandboxIdsOf = (userId) => [userId], egressHostsOf = () => undefined }) {
+    this.egressHostsOf = egressHostsOf; // sandbox id -> the account's verified domains for an ARTEX sandbox (added to its own egress proxy), undefined for any other kind
     this.kindOf = kindOf; // sandbox id -> its kind ('dsh' unless it was created as another kind)
     this.kinds = kinds; // the registry (common/kinds.js); a parameter so tests can add a kind
     this.volumeKeyOf = volumeKeyOf; // sandbox id -> its volume key, '' for one that predates keys (SEC-09)
@@ -253,7 +254,7 @@ export class SandboxManager {
   async #create(userId) {
     const token = this.llm ? await this.llm.issueToken(this.ownerOf(userId) ?? userId, userId) : undefined;
     if (token) this.#audit('token.issue', userId);
-    await this.runner.create(userId, token, this.volumeKeyOf(userId), this.kindOf(userId));
+    await this.runner.create(userId, token, this.volumeKeyOf(userId), this.kindOf(userId), this.egressHostsOf(userId));
     this.#audit('sandbox.create', userId);
   }
 
@@ -263,7 +264,8 @@ export class SandboxManager {
     if (this.diskFull) throw new SandboxProblem('service_unavailable', {}, 'storage on the server is full, so no new workspace is started');
     await this.#makeRoomForOwner(userId);
     const name = this.name(userId);
-    let info = await this.runner.info(userId);
+    const egress = this.egressHostsOf(userId);
+    let info = await this.runner.info(userId, egress);
     if (info && this.llm && !info.llmManaged) {
       // Created before metering existed: its environment may hold the real key. Recreate; volumes keep the data.
       this.log(`sandbox ${userId}: pre-proxy container, recreating`);
@@ -301,6 +303,9 @@ export class SandboxManager {
       info = await this.runner.info(userId);
     }
     this.setStage(userId, 'container');
+    // An ARTEX sandbox's own proxy carries the account's verified domains as of now (a domain verified or removed while it was stopped).
+    // A failure stops the start: carrying on could leave a removed domain reachable.
+    if (egress) await this.runner.setEgress(userId, egress);
     await this.#admit(userId, async () => {
       // Always ask for a start: it is a no-op on a running container but re-attaches the gateway and
       // llm-proxy to the user's network if either was recreated.
@@ -756,6 +761,30 @@ export class SandboxManager {
     this.held.delete(userId);
     this.problems.delete(userId);
     this.errors.delete(userId);
+  }
+
+  /**
+   * The account's verified domains changed (one was verified or removed): put the list on each of its ARTEX sandboxes' own proxy now, with no restart
+   * and no .env. The proxy is the gate, so this alone makes a removed domain unreachable at once. A newly verified name must also be in the sandbox's
+   * /etc/hosts (ARTEX cannot resolve it otherwise, and nothing resolves names on the sandbox's internal network), which is fixed when the container is
+   * made: so with `recreate`, a running sandbox that is not busy is restarted (volumes kept) and one that is busy is left, and picks the name up the
+   * next time it starts (see #start). Returns the sandbox ids that were restarted and those left waiting.
+   */
+  async syncEgress(owner, { recreate = true } = {}) {
+    const out = { restarted: [], deferred: [] };
+    for (const id of this.sandboxIdsOf(owner)) {
+      const hosts = this.egressHostsOf(id);
+      if (!hosts) continue;
+      const info = await this.runner.info(id, hosts);
+      if (!info) continue; // no container yet: #create passes the list
+      await this.runner.setEgress(id, hosts);
+      this.#audit('sandbox.egress_sync', id, { hosts: hosts.length });
+      if (!recreate || info.targetsCurrent !== false || !info.running) continue; // not running: #start recreates it when stale
+      if (this.inflight.has(id) || this.isBusy(id)) { out.deferred.push(id); continue; }
+      await this.restart(id);
+      out.restarted.push(id);
+    }
+    return out;
   }
 
   /**

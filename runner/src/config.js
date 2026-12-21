@@ -68,7 +68,9 @@ export function loadConfig(env = process.env) {
     const limits = { RATE_PER_SOURCE: 'EGRESS_RATE_PER_SOURCE', RATE_PER_DESTINATION: 'EGRESS_RATE_PER_DESTINATION', MAX_CONNECTIONS_PER_SOURCE: 'EGRESS_MAX_CONNECTIONS_PER_SOURCE', MAX_CONNECTIONS_PER_DESTINATION: 'EGRESS_MAX_CONNECTIONS_PER_DESTINATION', LIMIT_WAIT_SECONDS: 'EGRESS_LIMIT_WAIT_SECONDS' };
     artexProxy = {
       image, uplink,
-      env: ['EGRESS_SCOPE_STRICT=1', `ALLOWED_PORTS=${ports}`, ...(allow ? [`EGRESS_ALLOW_HOSTS=${allow}`] : []), ...(base ? [`EGRESS_BASE_HOSTS=${base}`] : []), ...Object.entries(limits).flatMap(([to, from]) => (whole(from) === '' ? [] : [`${to}=${whole(from)}`]))],
+      // The operator's scope (every ARTEX proxy gets it) and the rest of the environment; an account's verified domains are added to the scope per sandbox (egress.js).
+      allow: allow ? allow.split(',') : [],
+      env: ['EGRESS_SCOPE_STRICT=1', `ALLOWED_PORTS=${ports}`, ...(base ? [`EGRESS_BASE_HOSTS=${base}`] : []), ...Object.entries(limits).flatMap(([to, from]) => (whole(from) === '' ? [] : [`${to}=${whole(from)}`]))],
     };
   }
   return {

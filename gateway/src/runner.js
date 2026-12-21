@@ -22,12 +22,18 @@ export class RunnerClient {
   }
 
   /** { running, startedAt, llmManaged, volumeKey, kind, targetsCurrent, exitCode, oomKilled }, or null when the user has no container. */
-  async info(userId) {
-    return (await this.#call('GET', `/${userId}`, { allow: [404] })).data;
+  async info(userId, egressHosts) {
+    // `egressHosts` (an ARTEX account's verified domains) makes targetsCurrent mean "carries the operator's targets AND these".
+    const q = egressHosts ? `?egressHosts=${encodeURIComponent(egressHosts.join(','))}` : '';
+    return (await this.#call('GET', `/${userId}${q}`, { allow: [404] })).data;
   }
   /** Create (not start) the user's container; the runner builds the spec from the id and token alone. */
-  async create(userId, llmToken, volumeKey = '', kind = 'dsh') {
-    await this.#call('POST', `/${userId}`, { body: { ...(llmToken ? { llmToken } : {}), ...(volumeKey ? { volumeKey } : {}), ...(kind !== 'dsh' ? { kind } : {}) } });
+  async create(userId, llmToken, volumeKey = '', kind = 'dsh', egressHosts = undefined) {
+    await this.#call('POST', `/${userId}`, { body: { ...(llmToken ? { llmToken } : {}), ...(volumeKey ? { volumeKey } : {}), ...(kind !== 'dsh' ? { kind } : {}), ...(egressHosts ? { egressHosts } : {}) } });
+  }
+  /** Replace the extra hosts on an ARTEX sandbox's own egress proxy (its account's verified domains). false when the sandbox has no container yet. */
+  async setEgress(userId, hosts) {
+    return (await this.#call('PUT', `/${userId}/egress`, { body: { hosts }, allow: [404] })).status !== 404;
   }
   /** Rejects with a message containing "stale_network" if the container's network was recreated. */
   async start(userId) {

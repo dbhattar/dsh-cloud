@@ -5,10 +5,21 @@ import { Networks, networkName } from './network.js';
 import { KIND_LABEL, LABEL, LLM_LABEL, LLM_LABEL_VALUE, TARGETS_LABEL, VOLUME_KEY, VOLUME_KEY_LABEL, buildSpec, containerName, volumeNames } from './spec.js';
 import { SPEC_KINDS } from './kinds.js';
 import { DEFAULT_KIND, isKind } from '../../common/kinds.js';
+import { isCleanHostname } from '../../common/hostname.js';
 
 const USER_ID = /^[1-9][0-9]{0,15}$/;
 const LLM_TOKEN = /^[A-Za-z0-9_-]{1,200}$/;
 const MAX_BODY = 4096;
+/** Most of an account's own hosts a sandbox's proxy takes (the gateway holds the same number as its per-account cap on domains). */
+const MAX_EGRESS_HOSTS = 10;
+
+/** The account's own hosts as the runner will use them: a list of exact lower-case host names, no duplicates, sorted; anything else is a 400. */
+function cleanHosts(value) {
+  if (!Array.isArray(value) || value.length > MAX_EGRESS_HOSTS || !value.every((h) => typeof h === 'string' && isCleanHostname(h))) throw new HttpError(400, 'invalid egressHosts');
+  return [...new Set(value)].sort();
+}
+/** The sorted union that an ARTEX sandbox's scan targets are: the operator's and the account's. */
+const targetList = (cfg, own) => [...new Set([...cfg.artexTargetHosts, ...own])].sort();
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -45,7 +56,8 @@ async function readJson(req) {
  * Narrow sandbox API on the control network (all but /healthz need `Authorization: Bearer RUNNER_SECRET`):
  *   GET    /v1/sandboxes              [{ userId, running, kind }]
  *   GET    /v1/sandboxes/:id          { running, startedAt, llmManaged, volumeKey, kind, exitCode, oomKilled } or 404
- *   POST   /v1/sandboxes/:id          { llmToken?, volumeKey?, kind? } create (409 if it exists); volumeKey is part of the volume names;
+ *   PUT    /v1/sandboxes/:id/egress   { hosts } set an ARTEX sandbox's own hosts (verified domains) on its egress proxy now; 404 if it has no network
+ *   POST   /v1/sandboxes/:id          { llmToken?, volumeKey?, kind?, egressHosts? } create (409 if it exists); volumeKey is part of the volume names;
  *                                     kind (default dsh) must be a registered kind (runner/src/kinds.js), else 400
  *   POST   /v1/sandboxes/:id/start    204; 409 { error: 'stale_network' } if its network was recreated
  *   POST   /v1/sandboxes/:id/stop     204
@@ -119,6 +131,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
     if (action === undefined && method === 'GET') {
       const info = await docker.inspect(name);
       if (!info) throw new HttpError(404, 'no such sandbox');
+      const own = cleanHosts((url.searchParams.get('egressHosts') ?? '').split(',').filter(Boolean));
       return json(res, 200, {
         running: Boolean(info.State?.Running),
         startedAt: info.State?.StartedAt ?? null,
@@ -131,22 +144,26 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
         // Which kind of sandbox this container is (a container made before kinds existed has no label and is the default kind).
         kind: info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND,
         // False for an ARTEX container made before its scan targets were configured (or with other ones): the gateway recreates it, volumes kept.
-        targetsCurrent: (info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex' || (info.Config?.Labels?.[TARGETS_LABEL] ?? '') === cfg.artexTargetHosts.join(','),
+        // ?egressHosts=a,b is the account's own hosts, which the gateway holds: they are scan targets too.
+        targetsCurrent: (info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex' || (info.Config?.Labels?.[TARGETS_LABEL] ?? '') === targetList(cfg, own).join(','),
       });
     }
     if (action === undefined && method === 'POST') {
-      const { llmToken, volumeKey = '', kind = DEFAULT_KIND } = await readJson(req);
+      const { llmToken, volumeKey = '', kind = DEFAULT_KIND, egressHosts = [] } = await readJson(req);
       if (!isKind(kind, kinds)) throw new HttpError(400, 'invalid kind'); // before anything is created
+      const own = cleanHosts(egressHosts);
+      if (own.length && kind !== 'artex') throw new HttpError(400, 'egressHosts is only for ARTEX sandboxes');
       if (volumeKey !== '' && !(typeof volumeKey === 'string' && VOLUME_KEY.test(volumeKey))) throw new HttpError(400, 'invalid volumeKey');
       if (llmToken !== undefined && !(typeof llmToken === 'string' && LLM_TOKEN.test(llmToken))) {
         throw new HttpError(400, 'invalid llmToken');
       }
       if (llmToken && !cfg.llmProxyUrl) throw new HttpError(400, 'llm proxy is not configured');
       if (await docker.inspect(name)) throw new HttpError(409, 'sandbox already exists');
-      const shared = await networks.ensure(id, kind);
-      const targets = kind === 'artex' && cfg.artexTargetHosts.length ? await resolveTargets(cfg.artexTargetHosts, resolve, log) : {};
+      const shared = await networks.ensure(id, kind, kind === 'artex' ? own : undefined);
+      const wanted = kind === 'artex' ? targetList(cfg, own) : [];
+      const targets = wanted.length ? await resolveTargets(wanted, resolve, log) : {};
       const hosts = { ...targets, ...shared }; // a shared service's name always wins
-      await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey, kind, kinds));
+      await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey, kind, kinds, wanted));
       // Trust what the daemon made, not what was asked for: a daemon that quietly substitutes another runtime would leave every
       // sandbox on the host kernel. A mismatch removes the container and refuses.
       const made = await docker.inspect(name);
@@ -184,6 +201,15 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
         if (/network .* not found/.test(e.message)) throw new HttpError(409, 'stale_network');
         throw e;
       }
+      return json(res, 204);
+    }
+    if (action === 'egress' && method === 'PUT') {
+      const { hosts } = await readJson(req);
+      const own = cleanHosts(hosts); // before anything is touched
+      const info = await docker.inspect(name);
+      if (!info) throw new HttpError(404, 'no such sandbox');
+      if ((info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex') throw new HttpError(400, 'only an ARTEX sandbox has an egress proxy of its own');
+      if (!(await networks.setProxyHosts(id, own))) throw new HttpError(404, 'no network yet');
       return json(res, 204);
     }
     if (action === 'stop' && method === 'POST') {

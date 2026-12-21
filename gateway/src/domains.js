@@ -1,4 +1,5 @@
 import { promises as dns } from 'node:dns';
+import { cleanHostname } from '../../common/hostname.js';
 
 /** Most domains one account may hold (declared, pending or verified): a verification check costs a DNS lookup. */
 export const MAX_DOMAINS_PER_USER = 10;
@@ -14,15 +15,8 @@ export class DomainError extends Error {
   }
 }
 
-// A bare, lower-case DNS name with at least one dot and an alphabetic top level: no wildcard, port, path, user info or address literal.
-const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
-
 /** The domain as it will be stored (trimmed, lower-case, no trailing dot), or null when it is not a plain host name. */
-export function cleanDomain(input) {
-  if (typeof input !== 'string' || input.length > 300) return null;
-  const d = input.trim().toLowerCase().replace(/\.$/, '');
-  return d.length <= 253 && DOMAIN.test(d) ? d : null;
-}
+export const cleanDomain = cleanHostname;
 
 export const txtName = (domain) => `${TXT_LABEL}.${domain}`;
 export const txtValue = (token) => `${TXT_PREFIX}${token}`;

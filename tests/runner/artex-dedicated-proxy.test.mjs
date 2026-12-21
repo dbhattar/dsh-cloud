@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../../runner/src/config.js';
-import { EGRESS_FOR_LABEL, EGRESS_HASH_LABEL, buildProxySpec, proxyName } from '../../runner/src/egress.js';
+import { EGRESS_EXTRA_LABEL, EGRESS_FOR_LABEL, EGRESS_HASH_LABEL, buildProxySpec, proxyName } from '../../runner/src/egress.js';
 import { Networks, networkName } from '../../runner/src/network.js';
 import { createRunner } from '../../runner/src/server.js';
 
@@ -53,7 +53,7 @@ test('the proxy spec: strict scope, the operator\'s list, the uplink network fir
   assert.equal(spec.HostConfig.ReadonlyRootfs, true);
   assert.equal(spec.HostConfig.PidsLimit, 512);
   for (const forbidden of ['Binds', 'Privileged', 'Devices', 'PortBindings', 'CapAdd', 'PidMode', 'IpcMode', 'UsernsMode']) assert.equal(spec.HostConfig[forbidden], undefined, forbidden);
-  assert.deepEqual(Object.keys(spec.Labels).sort(), [EGRESS_HASH_LABEL, EGRESS_FOR_LABEL].sort(), 'no role label (every network would attach it) and no user label (it would be listed as a sandbox)');
+  assert.deepEqual(Object.keys(spec.Labels).sort(), [EGRESS_HASH_LABEL, EGRESS_FOR_LABEL, EGRESS_EXTRA_LABEL].sort(), 'no role label (every network would attach it) and no user label (it would be listed as a sandbox)');
   assert.equal(spec.Labels[EGRESS_HASH_LABEL], hash);
   assert.equal(buildProxySpec(cfg, 1000002).hash, hash, 'the hash is of the settings, not of whose proxy it is');
   assert.notEqual(buildProxySpec(cfgOf({ ARTEX_EGRESS_ALLOW_HOSTS: 'other.example.org' }), 1000001).hash, hash);
