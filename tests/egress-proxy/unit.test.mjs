@@ -204,9 +204,12 @@ const composeBlock = (name) => {
   return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next);
 };
 
-test('compose: the ARTEX proxy gets PENTEST_TARGET_HOST plus ARTEX_EGRESS_ALLOW_HOSTS; the main proxy never sees PENTEST_TARGET_HOST', () => {
-  assert.match(composeBlock('egress-proxy-artex'), /^\s+EGRESS_ALLOW_HOSTS: \$\{PENTEST_TARGET_HOST:-\},\$\{ARTEX_EGRESS_ALLOW_HOSTS:-\}$/m);
+test('compose: the runner (which makes each ARTEX sandbox\'s proxy) gets PENTEST_TARGET_HOST plus ARTEX_EGRESS_ALLOW_HOSTS; the main proxy never sees PENTEST_TARGET_HOST', () => {
+  const runner = composeBlock('sandbox-runner');
+  assert.match(runner, /^\s+PENTEST_TARGET_HOST: \$\{PENTEST_TARGET_HOST:-\}$/m);
+  assert.match(runner, /^\s+ARTEX_EGRESS_ALLOW_HOSTS: \$\{ARTEX_EGRESS_ALLOW_HOSTS:-\}$/m);
   assert.doesNotMatch(composeBlock('egress-proxy'), /PENTEST_TARGET_HOST/);
+  assert.doesNotMatch(readFileSync(new URL('../../infra/docker-compose.gateway.yml', import.meta.url), 'utf8'), /\n  egress-proxy-artex:\n/, 'there is no shared ARTEX proxy service any more');
 });
 
 test('the list compose builds parses: blanks are dropped, a set host is allowed, both unset leaves nothing (the base list only); a bad value is refused loudly, never half-applied', () => {

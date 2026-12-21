@@ -114,7 +114,7 @@ test('create takes a kind (default dsh), refuses an unknown one before creating 
 });
 
 test('the ARTEX kind: its own image, mounts and limits, the llm-proxy as its model, and the same hardening as the harness', () => {
-  const c = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128' });
+  const c = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128', EGRESS_PROXY_IMAGE: 'dshcloud-egress-proxy:test' });
   const a = buildSpec(c, 1000005, 'tok', { 'llm-proxy': '10.0.0.2' }, '0123456789abcdef', 'artex');
   const d = buildSpec(c, 1000005, 'tok', { 'llm-proxy': '10.0.0.2' }, '0123456789abcdef', 'dsh');
   assert.equal(a.Image, 'dsh-artex:latest');
@@ -138,7 +138,7 @@ const proxyVars = (spec) => spec.Env.filter((e) => /^(HTTPS?_PROXY|https?_proxy)
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', SHARED_ROLES: 'gateway,llm-proxy,egress-proxy' };
 
 test('an ARTEX sandbox uses ONLY the ARTEX egress proxy, never the harness\'s; the harness kind is unchanged', () => {
-  const c = loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128/' });
+  const c = loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128/', EGRESS_PROXY_IMAGE: 'dshcloud-egress-proxy:test' });
   const a = buildSpec(c, 1000001, 'tok', {}, '', 'artex');
   assert.deepEqual(proxyVars(a).sort(), ['HTTPS_PROXY=http://egress-proxy-artex:3128', 'HTTP_PROXY=http://egress-proxy-artex:3128', 'http_proxy=http://egress-proxy-artex:3128', 'https_proxy=http://egress-proxy-artex:3128']);
   assert.equal(JSON.stringify(a.Env).includes('http://egress-proxy:3128'), false, 'the open proxy is not named anywhere in its environment');
@@ -158,6 +158,6 @@ test('ARTEX_EGRESS_PROXY_URL is checked: plain http and a service name only', ()
   for (const bad of ['egress-proxy-artex:3128', 'https://egress-proxy-artex:3128', 'http://10.0.0.5:3128', 'http://Egress.Proxy:3128', 'http://evil.example.com:3128', 'ftp://x:1', 'not a url']) {
     assert.throws(() => loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: bad }), /ARTEX_EGRESS_PROXY_URL/, bad);
   }
-  assert.equal(loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128' }).artexEgressRole, 'egress-proxy-artex');
+  assert.equal(loadConfig({ ...base, ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128', EGRESS_PROXY_IMAGE: 'dshcloud-egress-proxy:test' }).artexEgressRole, 'egress-proxy-artex');
   assert.deepEqual(loadConfig(base).kindRoles, {});
 });

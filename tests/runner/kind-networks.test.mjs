@@ -1,6 +1,7 @@
 // Which shared services a sandbox's network gets, by kind (docs/research-artex.md, "Egress policy"): the harness's network gets the gateway, the llm-proxy and the
-// open egress proxy; an ARTEX sandbox's network gets the gateway, the llm-proxy and the ARTEX egress proxy and the open egress proxy is NOT on it at all (the
-// tools inside ARTEX can set any proxy variable, so the network is the boundary, not the environment); and the ARTEX proxy is on no other kind's network.
+// open egress proxy; an ARTEX sandbox's network gets the gateway, the llm-proxy and ITS OWN egress proxy container (docs/design-verified-domains.md, stage 2) and the
+// open egress proxy is NOT on it at all (the tools inside ARTEX can set any proxy variable, so the network is the boundary, not the environment); and an ARTEX
+// proxy is on no other network, not even another ARTEX sandbox's.
 // No Docker: an in-memory daemon.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,30 +10,47 @@ import { NET_KIND_LABEL, Networks, networkName } from '../../runner/src/network.
 import { createRunner } from '../../runner/src/server.js';
 
 const SECRET = 'runner-secret-0123456789';
-const cfgOf = (extra = {}) => loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', SHARED_ROLES: 'gateway,llm-proxy,egress-proxy', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128', ...extra });
-const ROLES = ['gateway', 'llm-proxy', 'egress-proxy', 'egress-proxy-artex'];
+const cfgOf = (extra = {}) => loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', SHARED_ROLES: 'gateway,llm-proxy,egress-proxy', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128', EGRESS_PROXY_IMAGE: 'dshcloud-egress-proxy:test', ...extra });
+const ROLES = ['gateway', 'llm-proxy', 'egress-proxy'];
 
 function world() {
   const nets = {};
   const containers = Object.fromEntries(ROLES.map((r) => [r, [{ Id: `${r}-1`, State: 'running' }]]));
   const made = [];
+  const proxies = {}; // dedicated ARTEX egress proxies by container name
   const docker = {
-    nets, containers, made,
+    nets, containers, made, proxies,
     async inspectNetwork(name) {
       const n = nets[name];
       return n ? { Name: name, Internal: true, Labels: n.Labels, IPAM: { Config: [{ Subnet: '172.30.0.0/24' }] }, Containers: Object.fromEntries(Object.entries(n.Containers).map(([id, c]) => [id, { IPv4Address: `${c.ip}/24` }])) } : null;
     },
     async createInternalNetwork(name, labels) { nets[name] = { Labels: labels, Containers: {} }; },
-    async list(label) { return label.startsWith('dsh-cloud.role=') ? containers[label.split('=')[1]] ?? [] : []; },
+    async list(label) {
+      if (label === 'dsh-cloud.egress-for') return Object.values(proxies).map((p) => ({ Id: p.Id, State: p.running ? 'running' : 'exited', Labels: p.spec.Labels }));
+      return label.startsWith('dsh-cloud.role=') ? containers[label.split('=')[1]] ?? [] : [];
+    },
     async connect(name, id, { aliases = [], ipv4 } = {}) { nets[name].Containers[id] = { aliases, ip: ipv4 }; },
     async disconnect(name, id) { delete nets[name].Containers[id]; },
     async listNetworks() { return Object.keys(nets).map((Name) => ({ Name })); },
-    async inspect(name) { const c = made.find((m) => m.name === name); return c ? { State: { Running: false }, Config: { Labels: c.spec.Labels }, HostConfig: { Runtime: c.spec.HostConfig.Runtime } } : null; },
-    async create(name, spec) { made.push({ name, spec }); },
-    async start() {},
+    async inspect(name) {
+      if (proxies[name]) return { Id: proxies[name].Id, State: { Running: proxies[name].running }, Config: { Labels: proxies[name].spec.Labels } };
+      const c = made.find((m) => m.name === name); return c ? { State: { Running: false }, Config: { Labels: c.spec.Labels }, HostConfig: { Runtime: c.spec.HostConfig.Runtime } } : null;
+    },
+    async create(name, spec) { if (name.startsWith('dsh-egx-')) proxies[name] = { Id: `${name}-id`, spec, running: false }; else made.push({ name, spec }); },
+    async start(name) { if (proxies[name]) proxies[name].running = true; },
+    async remove(name) {
+      const p = proxies[name];
+      if (!p) return;
+      for (const n of Object.values(nets)) delete n.Containers[p.Id];
+      delete proxies[name];
+    },
+    async removeNetwork(name) {
+      if (Object.keys(nets[name]?.Containers ?? {}).length) throw new Error('network has active endpoints');
+      delete nets[name];
+    },
   };
   const attached = (name) => Object.keys(nets[name].Containers).sort();
-  return { docker, nets, containers, made, attached };
+  return { docker, nets, containers, made, proxies, attached };
 }
 
 test('an ARTEX network gets the ARTEX egress proxy and NOT the open one; a harness network gets the open one and never the ARTEX one', async () => {
@@ -43,25 +61,33 @@ test('an ARTEX network gets the ARTEX egress proxy and NOT the open one; a harne
   assert.deepEqual(Object.keys(dsh), ['gateway', 'llm-proxy', 'egress-proxy']);
   assert.deepEqual(Object.keys(artex), ['gateway', 'llm-proxy', 'egress-proxy-artex'], 'no address for the open proxy in its hosts');
   assert.deepEqual(w.attached(networkName(1)), ['egress-proxy-1', 'gateway-1', 'llm-proxy-1']);
-  assert.deepEqual(w.attached(networkName(1000001)), ['egress-proxy-artex-1', 'gateway-1', 'llm-proxy-1'], 'the open proxy is not on an ARTEX network');
+  assert.deepEqual(w.attached(networkName(1000001)), ['dsh-egx-1000001-id', 'gateway-1', 'llm-proxy-1'], 'its own proxy, and the open proxy is not on an ARTEX network');
   assert.equal(new Set(Object.values(artex)).size, 3, 'three different addresses');
+  assert.equal(w.nets[networkName(1000001)].Containers['dsh-egx-1000001-id'].ip, artex['egress-proxy-artex'], 'the proxy sits at the address the sandbox is told');
+  assert.deepEqual(w.nets[networkName(1000001)].Containers['dsh-egx-1000001-id'].aliases, ['egress-proxy-artex'], 'under the name the sandbox uses');
+  assert.deepEqual(Object.keys(w.proxies), ['dsh-egx-1000001'], 'none for the harness sandbox');
   assert.equal(w.nets[networkName(1)].Labels[NET_KIND_LABEL], undefined, 'the harness network carries no kind label');
   assert.equal(w.nets[networkName(1000001)].Labels[NET_KIND_LABEL], 'artex');
 });
 
-test('after the proxy is recreated, reconcile puts it back on ARTEX networks only (the kind is read from the network\'s label)', async () => {
+test('reconcile starts an ARTEX proxy that stopped and puts back one that left its network; the open proxy never joins an ARTEX network, and an ARTEX proxy never joins another', async () => {
   const w = world();
   const networks = new Networks({ docker: w.docker, cfg: cfgOf(), log: () => {} });
   await networks.ensure(1);
   await networks.ensure(1000001, 'artex');
-  w.containers['egress-proxy-artex'] = [{ Id: 'egress-proxy-artex-2', State: 'running' }]; // compose recreated it
+  await networks.ensure(1000002, 'artex');
+  w.proxies['dsh-egx-1000001'].running = false; // it crashed
+  delete w.nets[networkName(1000002)].Containers['dsh-egx-1000002-id']; // and this one fell off its network
   await networks.reconcile();
-  assert.ok(w.attached(networkName(1000001)).includes('egress-proxy-artex-2'));
-  w.containers['egress-proxy'] = [{ Id: 'egress-proxy-2', State: 'running' }]; // and the open one too
+  assert.equal(w.proxies['dsh-egx-1000001'].running, true);
+  assert.ok(w.attached(networkName(1000002)).includes('dsh-egx-1000002-id'));
+  w.containers['egress-proxy'] = [{ Id: 'egress-proxy-2', State: 'running' }]; // compose recreated the open one
   await networks.reconcile();
-  assert.equal(w.attached(networkName(1000001)).some((id) => id.startsWith('egress-proxy-2') || id === 'egress-proxy-1'), false, 'the open proxy never joins an ARTEX network');
+  assert.equal(w.attached(networkName(1000001)).some((id) => id.startsWith('egress-proxy')), false, 'the open proxy never joins an ARTEX network');
   assert.ok(w.attached(networkName(1)).includes('egress-proxy-2'), 'it does join the harness one');
-  assert.equal(w.attached(networkName(1)).some((id) => id.startsWith('egress-proxy-artex')), false, 'never on a harness network');
+  assert.equal(w.attached(networkName(1)).some((id) => id.startsWith('dsh-egx')), false, 'no ARTEX proxy on a harness network');
+  assert.deepEqual(w.attached(networkName(1000001)).filter((id) => id.startsWith('dsh-egx')), ['dsh-egx-1000001-id'], "an ARTEX network has its own proxy only, not another sandbox's");
+  assert.deepEqual(w.attached(networkName(1000002)).filter((id) => id.startsWith('dsh-egx')), ['dsh-egx-1000002-id']);
 });
 
 test('a network that predates the kind label gets the ARTEX proxy when the sandbox is started (the container knows its kind); reconcile alone does not guess', async () => {
@@ -70,7 +96,7 @@ test('a network that predates the kind label gets the ARTEX proxy when the sandb
   const networks = new Networks({ docker: w.docker, cfg, log: () => {} });
   await networks.ensure(1000002); // made as if for the harness: no kind label
   await networks.reconcile();
-  assert.equal(w.attached(networkName(1000002)).some((id) => id.startsWith('egress-proxy-artex')), false);
+  assert.equal(w.attached(networkName(1000002)).some((id) => id.startsWith('dsh-egx')), false);
   assert.ok(w.attached(networkName(1000002)).includes('egress-proxy-1'), 'it was made with the open proxy, as every network used to be');
   const srv = createRunner({ cfg, docker: w.docker, networks, log: () => {} });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -79,7 +105,8 @@ test('a network that predates the kind label gets the ARTEX proxy when the sandb
     // the container exists as an ARTEX sandbox (it was created before the network label existed)
     w.made.push({ name: 'dsh-sbx-1000002', spec: { Labels: { 'dsh-cloud.kind': 'artex' }, HostConfig: { Runtime: 'runsc' } } });
     assert.equal((await call('/v1/sandboxes/1000002/start', { method: 'POST' })).status, 204);
-    assert.ok(w.attached(networkName(1000002)).includes('egress-proxy-artex-1'), 'attached at start');
+    assert.ok(w.attached(networkName(1000002)).includes('dsh-egx-1000002-id'), 'its own proxy is made and attached at start');
+    assert.equal(w.proxies['dsh-egx-1000002'].running, true);
     assert.equal(w.attached(networkName(1000002)).includes('egress-proxy-1'), false, 'and the open proxy is taken away from it');
   } finally { srv.closeAllConnections(); srv.close(); }
 });

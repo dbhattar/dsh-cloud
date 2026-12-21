@@ -136,22 +136,20 @@ test('the ARTEX image workflow: manual only, actions pinned by commit, nothing f
   for (const line of y.split('\n').filter((l) => /^\s+run: [^|]/.test(l))) assert.doesNotMatch(line, /\$\{\{/, `an expression inside a one-line run: ${line.trim()}`);
 });
 
-test('the ARTEX egress proxy in compose: the same image, strict scope, its own role, no published port, targets and ports from ARTEX settings and the one target of the automatic scan only, and the runner is told to use it', () => {
+test('the ARTEX egress proxy in compose: no shared service any more; the runner is given the image, the uplink network and the ARTEX settings and makes one proxy per ARTEX sandbox', () => {
   const yml = read('infra/docker-compose.gateway.yml');
   const block = (name) => { const m = new RegExp(`\\n  ${name}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|\\n[a-z]|$)`).exec(yml); assert.ok(m, `service ${name}`); return m[1]; };
-  const artex = block('egress-proxy-artex');
-  assert.match(artex, /image: \$\{EGRESS_PROXY_IMAGE:-dshcloud-egress-proxy:latest\}/, 'the same image as the other proxy: one more image to pin or release is not needed');
-  assert.match(artex, /EGRESS_SCOPE_STRICT: "1"/, 'strict: an empty target list means no target');
-  assert.match(artex, /dsh-cloud\.role: egress-proxy-artex/);
-  assert.match(artex, /EGRESS_ALLOW_HOSTS: \$\{PENTEST_TARGET_HOST:-\},\$\{ARTEX_EGRESS_ALLOW_HOSTS:-\}/, 'the ARTEX list, plus the one host the automatic scan is set up to test');
-  assert.match(artex, /ALLOWED_PORTS: \$\{ARTEX_EGRESS_ALLOWED_PORTS:-80,443\}/);
-  assert.doesNotMatch(artex, /\$\{EGRESS_ALLOW_HOSTS|\$\{EGRESS_ALLOWED_PORTS/, 'the main proxy\'s scope never leaks into the ARTEX one');
-  assert.doesNotMatch(artex, /\n    ports:/, 'no published port');
-  assert.match(artex, /<<: \*hardening/);
-  assert.match(artex, /expose:\n      - "3128"/);
-  assert.match(block('sandbox-runner'), /ARTEX_EGRESS_PROXY_URL: http:\/\/egress-proxy-artex:3128/);
+  assert.doesNotMatch(yml, /\n  egress-proxy-artex:\n/, 'a shared ARTEX proxy would be one process for every ARTEX user');
+  assert.doesNotMatch(yml, /dsh-cloud\.role: egress-proxy-artex/);
+  const runner = block('sandbox-runner');
+  assert.match(runner, /ARTEX_EGRESS_PROXY_URL: http:\/\/egress-proxy-artex:3128/);
+  assert.match(runner, /EGRESS_PROXY_IMAGE: \$\{EGRESS_PROXY_IMAGE:-dshcloud-egress-proxy:latest\}/, 'the same image as the other proxy, pinned by the same variable');
+  assert.match(runner, /EGRESS_UPLINK_NETWORK: dsh-sandboxes/);
+  assert.match(yml, /\n  default:\n    name: dsh-sandboxes\n/, 'the uplink the runner names is the compose network that has internet');
+  for (const v of ['PENTEST_TARGET_HOST', 'ARTEX_EGRESS_ALLOW_HOSTS', 'ARTEX_EGRESS_BASE_HOSTS', 'ARTEX_EGRESS_ALLOWED_PORTS']) assert.match(runner, new RegExp(`${v}: \\$\\{${v}:-`), v);
+  assert.doesNotMatch(runner, /\$\{EGRESS_ALLOW_HOSTS|\$\{EGRESS_ALLOWED_PORTS/, "the main proxy's scope never leaks into the ARTEX ones");
   assert.doesNotMatch(block('egress-proxy'), /EGRESS_SCOPE_STRICT/, 'the main proxy is not strict');
-  assert.match(read('scripts/vps/deploy.sh'), /SERVICES="[^"]*\begress-proxy-artex\b/, 'a deploy waits for it too');
+  assert.doesNotMatch(read('scripts/vps/deploy.sh'), /SERVICES="[^"]*egress-proxy-artex/, 'a deploy does not wait for a service that no longer exists');
 });
 
 test('compose takes the five images from the environment (registry digests on a server) and defaults to the local names', () => {
