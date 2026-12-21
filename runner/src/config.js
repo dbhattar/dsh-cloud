@@ -43,6 +43,34 @@ export function loadConfig(env = process.env) {
     if (u.protocol !== 'http:' || !/^[a-z][a-z0-9-]{0,62}$/.test(u.hostname)) throw new Error('ARTEX_EGRESS_PROXY_URL must be http:// and a plain service name (for example http://egress-proxy-artex:3128)');
     artexEgressRole = u.hostname;
   }
+  // The ARTEX kind's own egress proxy, one container per ARTEX sandbox (egress.js), made from the same image as the shared proxies. Its settings are the
+  // operator's (the same variables the shared ARTEX proxy used to read); a changed one replaces every such proxy within a reconcile round.
+  let artexProxy = null;
+  if (artexEgressRole) {
+    const image = env.EGRESS_PROXY_IMAGE || '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,299}$/.test(image)) throw new Error('ARTEX_EGRESS_PROXY_URL needs EGRESS_PROXY_IMAGE: the image each ARTEX sandbox\'s own egress proxy runs');
+    const uplink = env.EGRESS_UPLINK_NETWORK || 'dsh-sandboxes';
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(uplink)) throw new Error('EGRESS_UPLINK_NETWORK must be a Docker network name');
+    const list = (k) => {
+      const v = (env[k] || '').split(',').map((h) => h.trim()).filter(Boolean).join(',');
+      if (!/^[A-Za-z0-9.*,_-]*$/.test(v)) throw new Error(`${k} may hold only host names, addresses and * (comma separated)`);
+      return v;
+    };
+    const whole = (k) => {
+      const v = env[k] ?? '';
+      if (v !== '' && !/^\d{1,9}$/.test(v)) throw new Error(`${k} must be a whole number`);
+      return v;
+    };
+    const allow = [...new Set([...list('PENTEST_TARGET_HOST').split(','), ...list('ARTEX_EGRESS_ALLOW_HOSTS').split(',')].filter(Boolean))].join(',');
+    const base = list('ARTEX_EGRESS_BASE_HOSTS');
+    const ports = (env.ARTEX_EGRESS_ALLOWED_PORTS || '80,443').replace(/\s/g, '');
+    if (!/^\d{1,5}(,\d{1,5})*$/.test(ports)) throw new Error('ARTEX_EGRESS_ALLOWED_PORTS must be port numbers separated by commas');
+    const limits = { RATE_PER_SOURCE: 'EGRESS_RATE_PER_SOURCE', RATE_PER_DESTINATION: 'EGRESS_RATE_PER_DESTINATION', MAX_CONNECTIONS_PER_SOURCE: 'EGRESS_MAX_CONNECTIONS_PER_SOURCE', MAX_CONNECTIONS_PER_DESTINATION: 'EGRESS_MAX_CONNECTIONS_PER_DESTINATION', LIMIT_WAIT_SECONDS: 'EGRESS_LIMIT_WAIT_SECONDS' };
+    artexProxy = {
+      image, uplink,
+      env: ['EGRESS_SCOPE_STRICT=1', `ALLOWED_PORTS=${ports}`, ...(allow ? [`EGRESS_ALLOW_HOSTS=${allow}`] : []), ...(base ? [`EGRESS_BASE_HOSTS=${base}`] : []), ...Object.entries(limits).flatMap(([to, from]) => (whole(from) === '' ? [] : [`${to}=${whole(from)}`]))],
+    };
+  }
   return {
     port: int('PORT', 8090),
     secret,
@@ -63,6 +91,7 @@ export function loadConfig(env = process.env) {
     // get no web access at all. Its role is attached to the networks of ARTEX sandboxes and to no other.
     artexEgressProxyUrl,
     artexEgressRole,
+    artexProxy,
     artexTargetHosts,
     // Shared services attached only to the networks of one kind of sandbox, by kind id.
     kindRoles: artexEgressRole ? { artex: [artexEgressRole] } : {},

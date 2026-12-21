@@ -1,3 +1,5 @@
+import { EGRESS_FOR_LABEL, EGRESS_HASH_LABEL, buildProxySpec, proxyName } from './egress.js';
+
 /** Label on user networks, and on the containers that must be attached to every one of them. */
 export const NET_LABEL = 'dsh-cloud.user';
 export const ROLE_LABEL = 'dsh-cloud.role';
@@ -45,7 +47,53 @@ export class Networks {
     this.docker = docker;
     this.roles = cfg.sharedRoles;
     this.kindRoles = cfg.kindRoles ?? {}; // kind id -> roles attached only to that kind's networks, after the shared ones
+    this.cfg = cfg;
     this.log = log;
+    this.busy = new Map(); // sandbox id -> the proxy work in flight, so a start and a reconcile round do not both create it
+  }
+
+  /** True for the one role that is not a shared container but a proxy made for each ARTEX sandbox (egress.js). */
+  isDedicated(kind, role) {
+    return kind === 'artex' && Boolean(this.cfg.artexProxy) && role === this.cfg.artexEgressRole;
+  }
+
+  /**
+   * Make sure this sandbox's own egress proxy exists, runs, is the current configuration, and is on its network at `address` under the role's name.
+   * A proxy made with other settings (the operator changed the scope) is replaced; one that stopped is started; one that fell off the network is put back.
+   */
+  ensureProxy(netName, sandboxId, address) {
+    const key = String(sandboxId);
+    const run = (this.busy.get(key) ?? Promise.resolve()).catch(() => {}).then(() => this.#ensureProxy(netName, key, address));
+    this.busy.set(key, run);
+    return run.finally(() => { if (this.busy.get(key) === run) this.busy.delete(key); });
+  }
+  async #ensureProxy(netName, sandboxId, address) {
+    const name = proxyName(sandboxId);
+    const { hash, spec } = buildProxySpec(this.cfg, sandboxId);
+    let info = await this.docker.inspect(name);
+    if (info && info.Config?.Labels?.[EGRESS_HASH_LABEL] !== hash) {
+      await this.docker.remove(name);
+      this.log(`replacing egress proxy ${name}: its settings changed`);
+      info = null;
+    }
+    if (!info) {
+      await this.docker.create(name, spec);
+      info = await this.docker.inspect(name);
+      this.log(`created egress proxy ${name}`);
+    }
+    if (!info.State?.Running) await this.docker.start(name);
+    const net = await this.docker.inspectNetwork(netName);
+    if (!net) return;
+    const current = net.Containers?.[info.Id]?.IPv4Address?.split('/')[0];
+    if (current && (!address || current === address)) return;
+    if (current) await this.docker.disconnect(netName, info.Id);
+    await this.docker.connect(netName, info.Id, { aliases: [this.cfg.artexEgressRole], ipv4: address });
+    this.log(`attached ${name} to ${netName}${address ? ` at ${address}` : ''}`);
+  }
+
+  /** Remove the proxy of one sandbox (a missing one is fine). */
+  async removeProxy(sandboxId) {
+    if (this.cfg.artexProxy) await this.docker.remove(proxyName(sandboxId));
   }
 
   /** The shared services a sandbox of this kind's network gets: the common ones minus those the kind must not have, then the kind's own (own-property lookups only). */
@@ -98,6 +146,14 @@ export class Networks {
       }
     }
     for (const role of this.rolesFor(kind)) {
+      if (this.isDedicated(kind, role)) {
+        // The shared ARTEX proxy of earlier releases must not stay on the network beside the sandbox's own.
+        for (const c of await this.docker.list(`${ROLE_LABEL}=${role}`)) {
+          if (net.Containers?.[c.Id]) await this.docker.disconnect(name, c.Id);
+        }
+        await this.ensureProxy(name, net.Labels?.[NET_LABEL] ?? name.replace(/^dsh-net-/, ''), fixed[role]);
+        continue;
+      }
       const found = (await this.docker.list(`${ROLE_LABEL}=${role}`)).filter((c) => c.State === 'running');
       if (!found.length) this.log(`no running container with role ${role}; it cannot reach ${name}`);
       for (const c of found) {
@@ -117,11 +173,25 @@ export class Networks {
   /** Re-attach the shared services to every user network (after the gateway or llm-proxy was recreated). */
   async reconcile() {
     for (const n of await this.docker.listNetworks(NET_LABEL)) await this.attachShared(n.Name);
+    await this.removeOrphanProxies();
+  }
+
+  /** Remove dedicated proxies whose sandbox network no longer exists (a sandbox removed while the runner was down). */
+  async removeOrphanProxies() {
+    if (!this.cfg.artexProxy) return;
+    for (const c of await this.docker.list(EGRESS_FOR_LABEL)) {
+      const id = c.Labels?.[EGRESS_FOR_LABEL];
+      if (/^\d{1,9}$/.test(id ?? '') && !(await this.docker.inspectNetwork(networkName(id)))) {
+        await this.docker.remove(proxyName(id));
+        this.log(`removed egress proxy of sandbox ${id}: its network is gone`);
+      }
+    }
   }
 
   /** Remove the user's network (its sandbox container must already be gone). */
   async remove(userId) {
     const name = networkName(userId);
+    await this.removeProxy(userId); // first: it is attached to the network, and a network with a container on it cannot be removed
     const net = await this.docker.inspectNetwork(name);
     if (!net) return;
     for (const id of Object.keys(net.Containers ?? {})) await this.docker.disconnect(name, id);

@@ -160,7 +160,23 @@ services:
       # Web access for sandboxes only through egress-proxy, which the runner attaches to every user network.
       SHARED_ROLES: gateway,llm-proxy,egress-proxy
       EGRESS_PROXY_URL: http://egress-proxy:3128
-      ARTEX_EGRESS_PROXY_URL: http://egress-proxy-artex:3128 # the only web access an ARTEX sandbox gets; empty = none
+      # The only web access an ARTEX sandbox gets: a proxy of its own, made and kept by the runner for each ARTEX sandbox (runner/src/egress.js,
+      # docs/design-verified-domains.md), from the same image as egress-proxy, in STRICT scope, reached under this name. Empty = no web access at all.
+      # A change to any ARTEX_EGRESS_* value below replaces every such proxy within about 15 seconds of the runner restarting; sandboxes are not touched.
+      ARTEX_EGRESS_PROXY_URL: http://egress-proxy-artex:3128
+      EGRESS_PROXY_IMAGE: ${EGRESS_PROXY_IMAGE:-dshcloud-egress-proxy:latest}
+      EGRESS_UPLINK_NETWORK: dsh-sandboxes # the network (below) that has internet; each ARTEX proxy sits on it and on its sandbox's own network
+      # The scan targets ARTEX sandboxes may reach (example.com, *.example.com, an IPv4 address); empty = none. PENTEST_TARGET_HOST, the one host the automatic scan is
+      # set up to test, is always included, so the two settings cannot disagree. Blank entries are ignored.
+      PENTEST_TARGET_HOST: ${PENTEST_TARGET_HOST:-}
+      ARTEX_EGRESS_ALLOW_HOSTS: ${ARTEX_EGRESS_ALLOW_HOSTS:-}
+      ARTEX_EGRESS_BASE_HOSTS: ${ARTEX_EGRESS_BASE_HOSTS:-} # empty = the built-in base list; "none" = no base list
+      ARTEX_EGRESS_ALLOWED_PORTS: ${ARTEX_EGRESS_ALLOWED_PORTS:-80,443}
+      EGRESS_RATE_PER_SOURCE: ${EGRESS_RATE_PER_SOURCE:-}
+      EGRESS_RATE_PER_DESTINATION: ${EGRESS_RATE_PER_DESTINATION:-}
+      EGRESS_MAX_CONNECTIONS_PER_SOURCE: ${EGRESS_MAX_CONNECTIONS_PER_SOURCE:-}
+      EGRESS_MAX_CONNECTIONS_PER_DESTINATION: ${EGRESS_MAX_CONNECTIONS_PER_DESTINATION:-}
+      EGRESS_LIMIT_WAIT_SECONDS: ${EGRESS_LIMIT_WAIT_SECONDS:-}
       # The scan targets' names go into an ARTEX sandbox's /etc/hosts when it is made (ARTEX checks that a target resolves, and the internal network has no resolver).
       # Default: the automatic scan's PENTEST_TARGET_HOST plus the exact names the egress proxy allows (the runner ignores wildcards, addresses and blanks).
       ARTEX_TARGET_HOSTS: ${ARTEX_TARGET_HOSTS:-${PENTEST_TARGET_HOST:-},${ARTEX_EGRESS_ALLOW_HOSTS:-}}
@@ -224,33 +240,6 @@ services:
       EGRESS_ALLOW_HOSTS: ${EGRESS_ALLOW_HOSTS:-}
       EGRESS_BASE_HOSTS: ${EGRESS_BASE_HOSTS:-} # empty = the built-in base list; "none" = no base list
       # Limits per sandbox and per destination host (empty = the defaults in egress-proxy/README.md; 0 = off).
-      RATE_PER_SOURCE: ${EGRESS_RATE_PER_SOURCE:-}
-      RATE_PER_DESTINATION: ${EGRESS_RATE_PER_DESTINATION:-}
-      MAX_CONNECTIONS_PER_SOURCE: ${EGRESS_MAX_CONNECTIONS_PER_SOURCE:-}
-      MAX_CONNECTIONS_PER_DESTINATION: ${EGRESS_MAX_CONNECTIONS_PER_DESTINATION:-}
-      LIMIT_WAIT_SECONDS: ${EGRESS_LIMIT_WAIT_SECONDS:-}
-    expose:
-      - "3128"
-  # The same image, for ARTEX sandboxes only (docs/research-artex.md, "Egress policy"). STRICT scope: with ARTEX_EGRESS_ALLOW_HOSTS empty it reaches the
-  # base list and nothing else, so an ARTEX sandbox cannot scan any target until the operator names one here. The runner attaches it to the networks of
-  # ARTEX sandboxes and to no others, and ARTEX sandboxes use no other proxy. Still refuses private, loopback, link-local and metadata addresses.
-  egress-proxy-artex:
-    restart: unless-stopped
-    <<: *hardening
-    logging: *logging
-    mem_limit: 512m
-    pids_limit: 512
-    image: ${EGRESS_PROXY_IMAGE:-dshcloud-egress-proxy:latest}
-    build: ../egress-proxy
-    labels:
-      dsh-cloud.role: egress-proxy-artex # sandbox-runner attaches it to the networks of ARTEX sandboxes only
-    environment:
-      EGRESS_SCOPE_STRICT: "1"
-      ALLOWED_PORTS: ${ARTEX_EGRESS_ALLOWED_PORTS:-80,443}
-      # The scan targets ARTEX sandboxes may reach (example.com, *.example.com, an IPv4 address); empty = none. PENTEST_TARGET_HOST, the one host the automatic scan is
-      # set up to test, is always included, so the two settings cannot disagree. Blank entries are ignored.
-      EGRESS_ALLOW_HOSTS: ${PENTEST_TARGET_HOST:-},${ARTEX_EGRESS_ALLOW_HOSTS:-}
-      EGRESS_BASE_HOSTS: ${ARTEX_EGRESS_BASE_HOSTS:-} # empty = the built-in base list; "none" = no base list
       RATE_PER_SOURCE: ${EGRESS_RATE_PER_SOURCE:-}
       RATE_PER_DESTINATION: ${EGRESS_RATE_PER_DESTINATION:-}
       MAX_CONNECTIONS_PER_SOURCE: ${EGRESS_MAX_CONNECTIONS_PER_SOURCE:-}

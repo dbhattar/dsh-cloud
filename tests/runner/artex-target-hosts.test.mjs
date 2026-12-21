@@ -8,7 +8,7 @@ import { loadConfig } from '../../runner/src/config.js';
 import { createRunner, isPublicV4 } from '../../runner/src/server.js';
 
 const SECRET = 'runner-secret-0123456789';
-const cfgOf = (extra = {}) => loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128', ...extra });
+const cfgOf = (extra = {}) => loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_SECRET: SECRET, LLM_PROXY_URL: 'http://llm-proxy:8081/', EGRESS_PROXY_URL: 'http://egress-proxy:3128', ARTEX_EGRESS_PROXY_URL: 'http://egress-proxy-artex:3128', EGRESS_PROXY_IMAGE: 'dshcloud-egress-proxy:test', ...extra });
 
 test('isPublicV4: only a routable public IPv4 address qualifies; loopback, private, link-local, shared, multicast and junk do not', () => {
   for (const ok of ['93.184.216.34', '8.8.8.8', '172.32.0.1', '172.15.255.255', '100.63.0.1', '100.128.0.1', '11.0.0.1']) assert.equal(isPublicV4(ok), true, ok);
