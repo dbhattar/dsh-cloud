@@ -114,6 +114,19 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
   const DOMAIN_STATUS = { not_found: 404, duplicate: 409, limit: 409, invalid_domain: 400, rate_limited: 429, bad_request: 400, forbidden: 403 };
   /** What the browser is shown of a domain: the record to publish while it is pending or failed. The token is the account's own and not secret from it. */
   const domainItem = (d) => ({ id: d.id, domain: d.domain, status: d.status, createdAt: d.createdAt, verifiedAt: d.verifiedAt, lastCheckedAt: d.lastCheckedAt, txtName: txtName(d.domain), txtValue: d.status === 'verified' ? null : txtValue(d.token) });
+  /**
+   * The account's verified domains changed: tell its ARTEX sandbox's own proxy now (no restart, no .env; see SandboxManager.syncEgress). The answer to
+   * the person does not depend on it: a failure is audited once and the list is applied again the next time the sandbox starts.
+   */
+  const syncEgress = async (user, domainId, domain, opts) => {
+    try {
+      const r = await manager.syncEgress(user.id, opts);
+      if (r.restarted.length || r.deferred.length) audit.record('domain.egress_sync', { userId: user.id, domainId, domain, restarted: r.restarted.length, deferred: r.deferred.length });
+    } catch (e) {
+      log(`domain egress sync for user ${user.id} failed: ${e.message}`);
+      audit.record('domain.egress_sync_failed', { userId: user.id, domainId, domain, error: String(e.message).slice(0, 200) });
+    }
+  };
   const domainView = (user) => ({ label: TXT_LABEL, domains: store.domainsOf(user.id).map(domainItem) });
 
   const channel = new ChannelClient({ manager, cfg, log });
@@ -537,6 +550,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
             }
             const after = store.markDomainChecked(user.id, id, result === 'match');
             audit.record(after.status === 'verified' ? 'domain.verified' : 'domain.verify_failed', { userId: user.id, domainId: id, domain: d.domain, ip: clientIp(req) });
+            if (after.status === 'verified') await syncEgress(user, id, d.domain, { recreate: true });
           }
           return json(res, 200, domainView(user));
         }
@@ -544,6 +558,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
           const d = store.domainOf(user.id, id);
           store.removeDomain(user.id, id);
           audit.record('domain.revoke', { userId: user.id, domainId: id, domain: d?.domain, ip: clientIp(req) });
+          await syncEgress(user, id, d?.domain, { recreate: false });
           return json(res, 200, domainView(user));
         }
       } catch (e) {

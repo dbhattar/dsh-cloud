@@ -116,6 +116,21 @@ if (area === 'invite' && action === 'create') {
   store.removeDomain(user.id, row.id);
   store.addAudit({ event: 'domain.revoke', userId: user.id, detail: { domainId: row.id, domain, via: 'cli' } });
   console.log(`removed ${domain} from ${email}`);
+  // Take it off the account's own egress proxy now. This process is not the gateway, so it asks the runner itself; if it cannot, say so plainly.
+  if (store.sandboxesOf(user.id).some((s) => s.kind === 'artex')) try {
+    const cfg = loadConfig(process.env);
+    const manager = new SandboxManager({
+      runner: new RunnerClient({ url: cfg.runnerUrl, secret: cfg.runnerSecret }), cfg, log: () => {}, audit: new Audit({ store, log: () => {} }),
+      volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), kindOf: (id) => store.kindOfSandbox(id) ?? 'dsh',
+      ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id),
+      egressHostsOf: (id) => (store.kindOfSandbox(id) === 'artex' ? store.verifiedDomainsOf(store.ownerOfSandbox(id)) : undefined),
+    });
+    await manager.syncEgress(user.id, { recreate: false });
+    console.log('the account\'s egress proxy no longer allows it');
+  } catch (e) {
+    console.error(`WARNING: could not update the account's egress proxy (${e.message}). It keeps allowing ${domain} until its sandbox next starts. Run again when the runner is reachable.`);
+    process.exitCode = 1;
+  }
 } else if (area === 'pentest' && action === 'trigger') {
   const email = normalizeEmail(rest[0] ?? '');
   const targetHost = String(rest[1] ?? '').trim();

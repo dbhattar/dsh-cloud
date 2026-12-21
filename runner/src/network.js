@@ -1,4 +1,4 @@
-import { EGRESS_FOR_LABEL, EGRESS_HASH_LABEL, buildProxySpec, proxyName } from './egress.js';
+import { EGRESS_EXTRA_LABEL, EGRESS_FOR_LABEL, EGRESS_HASH_LABEL, buildProxySpec, proxyName } from './egress.js';
 
 /** Label on user networks, and on the containers that must be attached to every one of them. */
 export const NET_LABEL = 'dsh-cloud.user';
@@ -61,16 +61,18 @@ export class Networks {
    * Make sure this sandbox's own egress proxy exists, runs, is the current configuration, and is on its network at `address` under the role's name.
    * A proxy made with other settings (the operator changed the scope) is replaced; one that stopped is started; one that fell off the network is put back.
    */
-  ensureProxy(netName, sandboxId, address) {
+  ensureProxy(netName, sandboxId, address, hosts) {
     const key = String(sandboxId);
-    const run = (this.busy.get(key) ?? Promise.resolve()).catch(() => {}).then(() => this.#ensureProxy(netName, key, address));
+    const run = (this.busy.get(key) ?? Promise.resolve()).catch(() => {}).then(() => this.#ensureProxy(netName, key, address, hosts));
     this.busy.set(key, run);
     return run.finally(() => { if (this.busy.get(key) === run) this.busy.delete(key); });
   }
-  async #ensureProxy(netName, sandboxId, address) {
+  /** `hosts` is the account's own list when the caller knows it; when it does not (a reconcile round, a start) the proxy keeps the list it already has. */
+  async #ensureProxy(netName, sandboxId, address, hosts) {
     const name = proxyName(sandboxId);
-    const { hash, spec } = buildProxySpec(this.cfg, sandboxId);
     let info = await this.docker.inspect(name);
+    const kept = (info?.Config?.Labels?.[EGRESS_EXTRA_LABEL] ?? '').split(',').filter(Boolean);
+    const { hash, spec } = buildProxySpec(this.cfg, sandboxId, hosts ?? kept);
     if (info && info.Config?.Labels?.[EGRESS_HASH_LABEL] !== hash) {
       await this.docker.remove(name);
       this.log(`replacing egress proxy ${name}: its settings changed`);
@@ -91,6 +93,19 @@ export class Networks {
     this.log(`attached ${name} to ${netName}${address ? ` at ${address}` : ''}`);
   }
 
+  /**
+   * Set the account's own hosts on its sandbox's proxy now: the proxy is replaced (same name, same address) only if the list differs from what it holds.
+   * False when the sandbox has no network yet (nothing to change: the list is sent again when it is created).
+   */
+  async setProxyHosts(sandboxId, hosts) {
+    if (!this.cfg.artexProxy) return true; // no ARTEX proxy configured: ARTEX has no web access, so there is nothing to set
+    const name = networkName(sandboxId);
+    const net = await this.docker.inspectNetwork(name);
+    if (!net) return false;
+    await this.ensureProxy(name, sandboxId, this.addresses(net, 'artex')[this.cfg.artexEgressRole], hosts);
+    return true;
+  }
+
   /** Remove the proxy of one sandbox (a missing one is fine). */
   async removeProxy(sandboxId) {
     if (this.cfg.artexProxy) await this.docker.remove(proxyName(sandboxId));
@@ -107,7 +122,7 @@ export class Networks {
   }
 
   /** Create the user's network if missing and attach the shared services. Returns { role: address } for ExtraHosts. */
-  async ensure(userId, kind = DEFAULT_KIND) {
+  async ensure(userId, kind = DEFAULT_KIND, hosts) {
     const name = networkName(userId);
     let net = await this.docker.inspectNetwork(name);
     if (!net) {
@@ -115,7 +130,7 @@ export class Networks {
       this.log(`created network ${name}`);
       net = await this.docker.inspectNetwork(name);
     }
-    await this.attachShared(name, kind);
+    await this.attachShared(name, kind, hosts);
     return this.addresses(net, kind);
   }
 
@@ -131,7 +146,7 @@ export class Networks {
   }
 
   /** Attach each shared service to the network, with its role as a DNS alias. Skips ones already attached. */
-  async attachShared(name, kind) {
+  async attachShared(name, kind, hosts) {
     const net = await this.docker.inspectNetwork(name);
     if (!net) return;
     kind ??= net.Labels?.[NET_KIND_LABEL] ?? DEFAULT_KIND; // a network made before kinds, or a caller that does not know, is read from its label
@@ -151,7 +166,7 @@ export class Networks {
         for (const c of await this.docker.list(`${ROLE_LABEL}=${role}`)) {
           if (net.Containers?.[c.Id]) await this.docker.disconnect(name, c.Id);
         }
-        await this.ensureProxy(name, net.Labels?.[NET_LABEL] ?? name.replace(/^dsh-net-/, ''), fixed[role]);
+        await this.ensureProxy(name, net.Labels?.[NET_LABEL] ?? name.replace(/^dsh-net-/, ''), fixed[role], hosts);
         continue;
       }
       const found = (await this.docker.list(`${ROLE_LABEL}=${role}`)).filter((c) => c.State === 'running');

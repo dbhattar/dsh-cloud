@@ -33,10 +33,10 @@ export const volumeNames = (userId, volumeKey = '') => {
 /**
  * The one container spec the runner will create. It takes a sandbox id, that sandbox's llm-proxy token, its volume key and its kind
  * and nothing else, so no caller can add binds, capabilities, devices or privileged mode. `hosts` is { name: address } computed by
- * the runner for the shared services (see Networks). The kind chooses the image, environment, mount points and resource limits
+ * the runner for the shared services (see Networks). `targetHosts` is the scan targets of an ARTEX sandbox (the operator's and its account's own verified domains). The kind chooses the image, environment, mount points and resource limits
  * (runner/src/kinds.js); the hardening below is the same for every kind and is not something a kind can switch off.
  */
-export function buildSpec(cfg, userId, llmToken, hosts = {}, volumeKey = '', kind = DEFAULT_KIND, kinds = SPEC_KINDS) {
+export function buildSpec(cfg, userId, llmToken, hosts = {}, volumeKey = '', kind = DEFAULT_KIND, kinds = SPEC_KINDS, targetHosts = cfg.artexTargetHosts) {
   const k = Object.hasOwn(kinds, kind) ? kinds[kind] : undefined; // own entries only: `__proto__` is not a kind
   if (!k) throw new Error(`unknown sandbox kind: ${kind}`);
   const vol = volumeNames(userId, volumeKey);
@@ -44,7 +44,7 @@ export function buildSpec(cfg, userId, llmToken, hosts = {}, volumeKey = '', kin
   return {
     Image: k.image(cfg),
     Env: k.env(cfg, { llmToken }),
-    Labels: { [LABEL]: String(userId), ...(llmToken ? { [LLM_LABEL]: LLM_LABEL_VALUE } : {}), ...(volumeKey ? { [VOLUME_KEY_LABEL]: volumeKey } : {}), ...(kind !== DEFAULT_KIND ? { [KIND_LABEL]: kind } : {}), ...(kind === 'artex' && cfg.artexTargetHosts?.length ? { [TARGETS_LABEL]: cfg.artexTargetHosts.join(',') } : {}) },
+    Labels: { [LABEL]: String(userId), ...(llmToken ? { [LLM_LABEL]: LLM_LABEL_VALUE } : {}), ...(volumeKey ? { [VOLUME_KEY_LABEL]: volumeKey } : {}), ...(kind !== DEFAULT_KIND ? { [KIND_LABEL]: kind } : {}), ...(kind === 'artex' && targetHosts?.length ? { [TARGETS_LABEL]: targetHosts.join(',') } : {}) },
     HostConfig: {
       Binds: [`${vol.data}:${k.mounts.data}`, `${vol.ws}:${k.mounts.ws}`],
       NetworkMode: networkName(userId),
