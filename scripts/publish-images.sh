@@ -53,6 +53,16 @@ if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
   echo "tracked files have uncommitted changes; publish from a clean checkout" >&2; exit 1
 fi
 
+# ghcr.io sometimes answers a push with "unknown blob": it says a layer was mounted from another of our packages (the images share layers) and then does not
+# have it. The same push works a moment later, so a push is tried PUSH_ATTEMPTS times (default 4), PUSH_RETRY_SECONDS apart (default 15), and only then fails.
+push() {
+  n=1
+  until docker push "$1"; do
+    [ "$n" -lt "${PUSH_ATTEMPTS:-4}" ] || { echo "docker push $1 failed $n times; giving up" >&2; return 1; }
+    echo "push of $1 failed (attempt $n); trying again in ${PUSH_RETRY_SECONDS:-15}s" >&2
+    n=$((n + 1)); sleep "${PUSH_RETRY_SECONDS:-15}"
+  done
+}
 run() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
 : > "$OUT.tmp"
 build() { # service-name context env-var [extra docker build args...]
@@ -61,7 +71,7 @@ build() { # service-name context env-var [extra docker build args...]
   echo "==> $name"
   run docker build "$@" -t "$ref:$TAG" "$ctx"
   [ "$PUSH" = 1 ] || return 0
-  run docker push "$ref:$TAG"
+  if [ "$DRY" = 1 ]; then echo "would run: docker push $ref:$TAG"; else push "$ref:$TAG"; fi
   if [ "$DRY" = 1 ]; then echo "$var=$ref@sha256:<digest>" >> "$OUT.tmp"; return 0; fi
   digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$ref:$TAG")"
   case "$digest" in "$ref"@sha256:*) ;; *) echo "no registry digest for $ref:$TAG (got '$digest'); was the push refused?" >&2; exit 1 ;; esac
