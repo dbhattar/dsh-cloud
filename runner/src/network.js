@@ -102,7 +102,10 @@ export class Networks {
     const name = networkName(sandboxId);
     const net = await this.docker.inspectNetwork(name);
     if (!net) return false;
-    await this.ensureProxy(name, sandboxId, this.addresses(net, 'artex')[this.cfg.artexEgressRole], hosts);
+    // The same clean-up a sandbox start does, first: a network made before kinds (or before the proxy was dedicated) may still have the open proxy or the earlier
+    // shared ARTEX proxy attached, one of them on the very address the proxy of its own is pinned to, and Docker refuses the attach ("Address already in use").
+    // The gateway sets the list BEFORE it starts the sandbox, so waiting for the start to do this clean-up is too late.
+    await this.attachShared(name, 'artex', hosts);
     return true;
   }
 
