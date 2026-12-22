@@ -22,7 +22,7 @@ function world() {
     async inspectNetwork(name) { const n = nets[name]; return n ? { Name: name, Internal: true, Labels: n.Labels, IPAM: { Config: [{ Subnet: '172.30.0.0/24' }] }, Containers: Object.fromEntries(Object.entries(n.Containers).map(([id, c]) => [id, { IPv4Address: `${c.ip}/24` }])) } : null; },
     async createInternalNetwork(name, labels) { nets[name] = { Labels: labels, Containers: {} }; },
     async list(label) { if (label === 'dsh-cloud.egress-for') return Object.values(proxies).map((p) => ({ Id: p.Id, State: 'running', Labels: p.spec.Labels })); return label.startsWith('dsh-cloud.role=') ? shared[label.split('=')[1]] ?? [] : []; },
-    async connect(name, id, { aliases = [], ipv4 } = {}) { nets[name].Containers[id] = { aliases, ip: ipv4 }; },
+    async connect(name, id, { aliases = [], ipv4 } = {}) { if (ipv4 && Object.values(nets[name].Containers).some((c) => c.ip === ipv4)) throw new Error('docker network connect -> 403: Address already in use'); nets[name].Containers[id] = { aliases, ip: ipv4 }; },
     async disconnect(name, id) { delete nets[name].Containers[id]; },
     async listNetworks() { return Object.keys(nets).map((Name) => ({ Name })); },
     async inspect(name) {
@@ -155,4 +155,19 @@ test('PUT egress and the new create field need the runner secret', async () => {
     } finally { srv.closeAllConnections(); srv.close(); }
     assert.equal(w.created.length, 0);
   });
+});
+
+test('PUT egress on a network that predates kinds: the open proxy holding the dedicated proxy\'s address is taken off first (the failure seen on the first deploy: Address already in use)', async () => {
+  const w = world();
+  const cfg = cfgOf();
+  const networks = new Networks({ docker: w.docker, cfg, log: () => {} });
+  const name = networkName(1000001);
+  w.nets[name] = { Labels: { 'dsh-cloud.user': '1000001' }, Containers: {} }; // no kind label: made before kinds
+  const net = await w.docker.inspectNetwork(name);
+  const want = networks.addresses(net, 'artex')[cfg.artexEgressRole];
+  w.nets[name].Containers['egress-proxy-1'] = { aliases: ['egress-proxy'], ip: want }; // the open proxy sits on that address, as on the server
+  await assert.doesNotReject(networks.setProxyHosts(1000001, ['mine.example.org']));
+  assert.equal(w.nets[name].Containers['egress-proxy-1'], undefined, 'the open proxy is detached');
+  assert.equal(w.nets[name].Containers[w.proxies['dsh-egx-1000001'].Id].ip, want);
+  assert.equal(allowOf(w.proxies['dsh-egx-1000001']), 'mine.example.org');
 });
