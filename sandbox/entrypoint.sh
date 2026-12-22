@@ -80,6 +80,9 @@ if [ -n "${LLM_PROXY_TOKEN:-}" ] && [ -n "${LLM_BASE_URL:-}" ]; then
     echo "    providers:"
     echo "      openrouter:"
     echo "        apiKeyEnv: LLM_PROXY_TOKEN"
+    # The wire protocol llm-proxy speaks (POST /v1/chat/completions). Without it the harness can only infer a protocol for a model its catalog lists, and
+    # refuses any other model id ("cannot serve model ... its protocol cannot be inferred"), as happened with a DeepSeek id that is not in the catalog.
+    echo "        api: openai-completions"
     echo "        baseURL: \"$LLM_BASE_URL\""
     echo "        models:"
     echo "          - id: \"$MODEL\""
