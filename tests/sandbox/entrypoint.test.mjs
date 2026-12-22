@@ -122,3 +122,13 @@ test('branding: the official whale plugin is switched off and the dsh-cloud bran
   // A directory path is refused by the loader ("Directory import is not supported"), so the row names the file.
   assert.match(y, /^- insert:\n    - id: dsh-cloud-brand\n      name: \/opt\/dsh-brand\/lib\/index\.js$/m);
 });
+
+test('model route: the protocol is declared (llm-proxy speaks OpenAI chat completions), so a model id the harness catalog does not list can be served, whatever the default model is', () => {
+  for (const model of ['openrouter/free', 'deepseek/deepseek-v4.1-flash-1214']) {
+    const y = patchFor({ LLM_PROXY_TOKEN: 'dshu_x', LLM_BASE_URL: 'http://llm-proxy:8081/v1', DSH_DEFAULT_MODEL: model });
+    const t = row(y, 'llm-pi-ai').text;
+    assert.match(t, /      openrouter:\n        apiKeyEnv: LLM_PROXY_TOKEN\n        api: openai-completions\n        baseURL: /, model);
+    assert.match(t, new RegExp(`- id: "${model.replace('/', '\\/')}"`));
+  }
+  assert.ok(!/api: openai-completions/.test(patchFor()), 'no model route at all without a proxy token');
+});
