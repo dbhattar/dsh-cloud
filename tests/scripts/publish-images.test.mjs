@@ -36,6 +36,10 @@ function world({ buildInfo } = {}) {
   const log = join(root, 'docker.log');
   writeFileSync(join(bin, 'docker'), `#!/bin/sh
 echo "$*" >> "${log}"
+if [ "$1" = push ] && [ -n "\${STUB_PUSH_FAILS:-}" ]; then
+  n=$(cat "${log}.fails" 2>/dev/null || echo 0)
+  if [ "$n" -lt "$STUB_PUSH_FAILS" ]; then echo $((n + 1)) > "${log}.fails"; echo "unknown blob" >&2; exit 1; fi
+fi
 if [ "$1" = inspect ]; then
   [ -z "\${STUB_NO_DIGEST:-}" ] || exit 0
   for a; do last="$a"; done; ref="\${last%:*}"; printf '%s@sha256:%064d\\n' "$ref" 7; exit 0
@@ -151,4 +155,18 @@ test('--artex still refuses uncommitted changes to tracked files, builds nothing
   const custom = clean.run(['--artex', '--out', 'custom.env', ...GOOD]);
   assert.equal(custom.status, 0, custom.stderr);
   assert.match(readFileSync(join(clean.repo, 'custom.env'), 'utf8'), /^ARTEX_SANDBOX_IMAGE=.*-sandbox-artex@sha256:0*7\n$/);
+});
+
+test('a push that ghcr answers with "unknown blob" is tried again and the release goes through; a push that keeps failing fails the run and leaves no digest file', () => {
+  const w = world();
+  const ok = w.run(GOOD, { STUB_PUSH_FAILS: '2', PUSH_RETRY_SECONDS: '0' });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(w.calls().filter((c) => c.startsWith('push ')).length, 7, 'five pushes and two repeats');
+  assert.match(ok.stderr, /trying again/);
+  const bad = world();
+  const r = bad.run(GOOD, { STUB_PUSH_FAILS: '99', PUSH_ATTEMPTS: '3', PUSH_RETRY_SECONDS: '0' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /failed 3 times; giving up/);
+  assert.equal(bad.calls().filter((c) => c.startsWith('push ')).length, 3, 'bounded');
+  assert.equal(existsSync(join(bad.repo, 'images.env')), false);
 });
