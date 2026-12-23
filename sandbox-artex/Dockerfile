@@ -1,7 +1,7 @@
 # The ARTEX sandbox image (docs/research-artex.md, option B): the published ARTEX image, unchanged, plus PostgreSQL and a supervisor, so
 # one sandbox is one container. Pinned by digest like every other base (scripts/pin-images.sh). The base image is large (about 8.8 GB:
 # it carries the scanning tools); this layer adds the database only.
-FROM ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436
+FROM ghcr.io/baarai/artex:0.7.2@sha256:0ce5e399e215a98cc071cca93f26eeb44fbcf2636aad65e6566e7b35770e3dae
 USER root
 # Debian's own PostgreSQL (the base image is Debian bookworm), without the cluster its package would create: the supervisor makes the
 # database on the sandbox's volume at first start. The release ARTEX documents is 16; bookworm ships 15 (see the doc for what was checked).
