@@ -12,6 +12,7 @@ import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
 import { SandboxError, ScanError } from './db.js';
 import { SCAN_PROFILES } from './scans.js';
+import { exportJson, exportMarkdown, tally } from './scan-findings.js';
 import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
@@ -588,7 +589,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
         throw e;
       }
     }
-    const scanRoute = /^\/gw\/api\/scans(?:\/([1-9][0-9]{0,15})(\/cancel)?)?$/.exec(path);
+    const scanRoute = /^\/gw\/api\/scans(?:\/([1-9][0-9]{0,15})(\/cancel|\/findings|\/export)?)?$/.exec(path);
     if (scanRoute) {
       const id = scanRoute[1] ? Number(scanRoute[1]) : null;
       try {
@@ -610,12 +611,27 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
           const made = scans.submit(user, { domainId: body.domainId, profile: body.profile, timeoutSeconds: body.timeoutSeconds }, clientIp(req));
           return json(res, 201, { scan: made.id, ...scanView(user) });
         }
+        if (id !== null && (scanRoute[2] === '/findings' || scanRoute[2] === '/export') && req.method === 'GET') {
+          // Findings are the account's own rows, found by account and id together: another account's scan answers exactly like one that does not exist.
+          const found = store.findingsOf(user.id, id);
+          if (found === null) throw new ScanError('not_found', 'No such scan.');
+          if (scanRoute[2] === '/findings') return json(res, 200, { findings: found, summary: tally(found) });
+          const format = new URL(req.url, 'http://x').searchParams.get('format') ?? 'md';
+          if (format !== 'md' && format !== 'json') throw new ScanError('bad_request', 'The format must be md or json.');
+          const one = store.scanOf(user.id, id);
+          // A download, never a page: the type is not HTML, the browser is told not to guess one, and the file name is fixed (the domain is not in it).
+          return send(res, 200, format === 'json' ? exportJson(one, found) : exportMarkdown(one, found), {
+            'content-type': format === 'json' ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8',
+            'content-disposition': `attachment; filename="scan-${id}.${format}"`,
+            'x-content-type-options': 'nosniff',
+          });
+        }
         if (id !== null && !scanRoute[2] && req.method === 'GET') {
           const one = store.scanOf(user.id, id);
           if (!one) throw new ScanError('not_found', 'No such scan.');
           return json(res, 200, scanItem(one));
         }
-        if (id !== null && scanRoute[2] && req.method === 'POST') {
+        if (id !== null && scanRoute[2] === '/cancel' && req.method === 'POST') {
           await scans.cancel(user, id, clientIp(req));
           return json(res, 200, scanView(user));
         }

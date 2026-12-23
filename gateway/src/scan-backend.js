@@ -7,7 +7,8 @@
 //  - The gateway is the only client of the instance's API; its account password is derived from the runner secret and the instance id (a different
 //    prefix from the sandbox accounts') and never leaves the gateway. Nobody else can reach the instance's port: it is on its own internal network.
 //  - The model token is issued for this instance alone and revoked when it is removed.
-//  - Nothing the target or the model writes is read here beyond a task status and four finding counts. Findings and reports are slice S3.
+//  - What the target and the model write is read here only as parsed JSON (the findings) and handed to scan-findings.js, which reduces it to plain, bounded
+//    text before it is stored. ARTEX's own Markdown report is not read at all.
 import http from 'node:http';
 import { createHmac } from 'node:crypto';
 import { KINDS } from '../../common/kinds.js';
@@ -156,7 +157,14 @@ export class ArtexScanBackend {
   async collect(scanId) {
     const id = scanSandboxId(scanId);
     const task = await this.#task(id);
-    return { counts: countsOf(task) };
+    // The findings are untrusted text (the target's and a model's); they leave here as parsed JSON and nothing more. scan-findings.js reduces them.
+    let findings = [];
+    if (task?.id !== undefined) {
+      const r = await this.#api(id, 'GET', `/api/exploration/findings?task_id=${encodeURIComponent(String(task.id))}`);
+      if (r.status !== 200 || r.json === null) throw new Error(`ARTEX findings returned ${r.status}`);
+      findings = r.json;
+    }
+    return { counts: countsOf(task), findings };
   }
 
   async stop(scanId) {

@@ -6,6 +6,8 @@ import styles from './Scans.module.css';
 
 /** One scan as /gw/api/scans lists it (gateway/src/server.js, scanItem). */
 interface ScanItem { id: number; domain: string; profile: string; profileLabel: string; status: Status; reason: string | null; timeoutSeconds: number; counts: Record<'critical' | 'high' | 'medium' | 'low', number> | null; createdAt: number; startedAt: number | null; finishedAt: number | null }
+/** One finding as /gw/api/scans/ID/findings returns it: plain text only (gateway/src/scan-findings.js). It is shown as text, never as markup or a link. */
+interface Finding { severity: string; name: string; vulnclass: string; summary: string; evidence: string; status: string; verification: string; assets: string[] }
 type Status = 'queued' | 'starting' | 'running' | 'collecting' | 'done' | 'stopped' | 'failed';
 interface ScanView {
   profiles: { id: string; label: string; description: string }[];
@@ -42,6 +44,8 @@ export function Scans({ email }: { email: string }) {
   const [busy, setBusy] = useState<number | 'start' | null>(null);
   const [arm, setArm] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<number | null>(null);
+  const [findings, setFindings] = useState<Record<number, Finding[] | 'error'>>({});
   const live = useRef(true);
 
   const adopt = useCallback((v: ScanView) => {
@@ -75,6 +79,27 @@ export function Scans({ email }: { email: string }) {
     if (arm !== s.id) { setArm(s.id); return; }
     setArm(null); setBusy(s.id); setError(null);
     const r = await call('POST', `/gw/api/scans/${s.id}/cancel`);
+    setBusy(null);
+    if (r.ok && r.view) adopt(r.view); else if (r.error) setError(r.error);
+  };
+
+  const toggle = async (s: ScanItem) => {
+    if (open === s.id) { setOpen(null); return; }
+    setOpen(s.id);
+    if (findings[s.id] && findings[s.id] !== 'error') return;
+    try {
+      const r = await fetch(`/gw/api/scans/${s.id}/findings`);
+      const j = (await r.json().catch(() => null)) as { findings?: Finding[] } | null;
+      setFindings((f) => ({ ...f, [s.id]: r.ok && Array.isArray(j?.findings) ? j.findings : 'error' }));
+    } catch {
+      setFindings((f) => ({ ...f, [s.id]: 'error' }));
+    }
+  };
+  const again = async (s: ScanItem) => {
+    const d = view?.domains.find((x) => x.domain === s.domain);
+    if (!d || busy !== null) return;
+    setBusy('start'); setError(null);
+    const r = await call('POST', '/gw/api/scans', { domainId: d.id, profile: s.profile, timeoutSeconds: s.timeoutSeconds });
     setBusy(null);
     if (r.ok && r.view) adopt(r.view); else if (r.error) setError(r.error);
   };
@@ -140,6 +165,42 @@ export function Scans({ email }: { email: string }) {
                     </ul>
                   )}
                 </div>
+                {!ACTIVE.includes(s.status) && (
+                  <div className={styles.actions}>
+                    <button type="button" className={styles.small} style={{ marginLeft: 0 }} aria-expanded={open === s.id} aria-label={`${open === s.id ? 'Hide' : 'Show'} the findings of the scan of ${s.domain}`} onClick={() => void toggle(s)}>{open === s.id ? 'Hide findings' : 'Show findings'}</button>
+                    {view.domains.some((d) => d.domain === s.domain) && <button type="button" className={styles.small} aria-label={`Scan ${s.domain} again`} disabled={busy !== null} onClick={() => void again(s)}>Scan again</button>}
+                  </div>
+                )}
+                {open === s.id && (
+                  <div className={styles.results}>
+                    <p className={styles.notice}>This text comes from an automated scan. The scanned site and an AI model wrote it and it is not verified. Values that look like passwords or keys are masked, but check before you share a report.</p>
+                    {findings[s.id] === undefined && <p className={styles.fine} role="status">Loading…</p>}
+                    {findings[s.id] === 'error' && <ErrorNote>The findings could not be loaded.</ErrorNote>}
+                    {Array.isArray(findings[s.id]) && (findings[s.id] as Finding[]).length === 0 && <p className={styles.fine}>No findings were recorded.</p>}
+                    {Array.isArray(findings[s.id]) && (findings[s.id] as Finding[]).length > 0 && (
+                      <>
+                        <ul className={styles.findings}>
+                          {(findings[s.id] as Finding[]).map((f, i) => (
+                            <li key={i} className={styles.finding}>
+                              <div className={styles.findingHead}>
+                                <span className={clsx(styles.sev, styles[`sev_${f.severity}`])}>{f.severity}</span>
+                                <strong className={styles.findingName}>{f.name}</strong>
+                              </div>
+                              <span className={styles.fine}>{[f.vulnclass, f.verification !== 'unknown' ? f.verification.replace(/_/g, ' ') : ''].filter(Boolean).join(' · ')}</span>
+                              {f.assets.length > 0 && <span className={styles.fine}>{f.assets.join(', ')}</span>}
+                              {f.summary && <p className={styles.text}>{f.summary}</p>}
+                              {f.evidence && <pre className={styles.evidence}>{f.evidence}</pre>}
+                            </li>
+                          ))}
+                        </ul>
+                        <div className={styles.links}>
+                          <a href={`/gw/api/scans/${s.id}/export?format=md`} download>Download report (Markdown)</a>
+                          <a href={`/gw/api/scans/${s.id}/export?format=json`} download>Download (JSON)</a>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
                 {ACTIVE.includes(s.status) && (
                   <div className={styles.actions}>
                     <button type="button" className={clsx(styles.small, arm === s.id && styles.armed)} aria-label={`Cancel the scan of ${s.domain}`} disabled={busy !== null} onClick={() => void cancel(s)} onBlur={() => setArm(null)}>{busy === s.id ? 'Cancelling…' : arm === s.id ? 'Confirm cancel' : 'Cancel'}</button>
