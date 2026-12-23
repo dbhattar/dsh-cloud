@@ -200,6 +200,15 @@ export class SandboxManager {
     return this.errors.has(userId) ? 'error' : 'stopped';
   }
 
+  /**
+   * The state a person sees on a sandbox card: a stop they (or an administrator) asked for is held as an error internally, but it is a designed
+   * state with a Start button, not something that needs attention.
+   */
+  displayState(userId) {
+    const state = this.state(userId);
+    return state === 'error' && ['stopped_user', 'stopped_admin'].includes(this.problems.get(userId)?.code) ? 'stopped' : state;
+  }
+
   /** Create/start the user's container and exchange the launch token for the auth cookie. */
   ensure(userId, { explicit = false } = {}) {
     const ready = this.cache.get(userId);

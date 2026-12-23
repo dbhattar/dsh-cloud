@@ -85,7 +85,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
   const json = (res, status, obj) => send(res, status, JSON.stringify(obj), { 'content-type': 'application/json' });
   /** The sandbox this account's browser is routed to (its only one, until it makes more). Everything the browser does goes to it. */
   const activeOf = (user) => store.activeSandboxId(user.id) ?? user.id;
-  const SANDBOX_STATUS = { not_found: 404, name_taken: 409, last_sandbox: 409, invalid_name: 400, limit: 409, rate_limited: 429, bad_request: 400 };
+  const SANDBOX_STATUS = { not_found: 404, name_taken: 409, last_sandbox: 409, invalid_name: 400, limit: 409, rate_limited: 429, bad_request: 400, not_running: 409 };
   /** The kinds this account may create: the harness's own, and each other kind only if the operator enabled it AND granted it to the account. */
   const kindsFor = (user) => {
     const allowed = store.allowedKinds(user.id);
@@ -107,7 +107,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
       browserState: (Object.hasOwn(kinds, activeKind) ? kinds[activeKind].browserState : null) ?? null,
       // The kinds this person can create: enabled by the operator and granted to the account.
       kinds: kindsFor(user).map((k) => ({ id: k, label: kinds[k].label, description: kinds[k].description })),
-      sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, kindLabel: Object.hasOwn(kinds, sb.kind) ? kinds[sb.kind].label : sb.kind, original: sb.original, active: sb.id === active, state: manager.state(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
+      sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, kindLabel: Object.hasOwn(kinds, sb.kind) ? kinds[sb.kind].label : sb.kind, original: sb.original, active: sb.id === active, state: manager.displayState(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
     };
   }
 
@@ -566,7 +566,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
         throw e;
       }
     }
-    const sbRoute = /^\/gw\/api\/sandboxes(?:\/([1-9][0-9]{0,15})(\/activate)?)?$/.exec(path);
+    const sbRoute = /^\/gw\/api\/sandboxes(?:\/([1-9][0-9]{0,15})(\/activate|\/stop|\/restart)?)?$/.exec(path);
     if (sbRoute) {
       const id = sbRoute[1] ? Number(sbRoute[1]) : null;
       // A body that is not JSON, or JSON that is not an object (null, a list, a string), is the caller's mistake: 400, never a crash or a stack.
@@ -605,7 +605,19 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
           audit.record('sandbox.renamed', { userId: user.id, sandboxId: id, ip: clientIp(req) }); // the name itself is the person's own words and stays out of the audit trail
           return json(res, 200, await sandboxView(user));
         }
-        if (id !== null && sbRoute[2] && req.method === 'POST') {
+        // Stop and restart one sandbox of the account's own, active or not. Another person's id answers as an id that does not exist.
+        if (id !== null && (sbRoute[2] === '/stop' || sbRoute[2] === '/restart') && req.method === 'POST') {
+          const own = store.sandbox(id);
+          if (!own || own.userId !== user.id) throw new SandboxError('not_found', 'No such sandbox.');
+          if (sbRoute[2] === '/stop') {
+            await manager.stopAndHold(id); // stays stopped until the person starts it again or opens it
+          } else {
+            if (!(await manager.runner.info(id))?.running) throw new SandboxError('not_running', 'Only a running sandbox can be restarted.');
+            await manager.restart(id);
+          }
+          return json(res, 200, await sandboxView(user));
+        }
+        if (id !== null && sbRoute[2] === '/activate' && req.method === 'POST') {
           store.setActiveSandbox(user.id, id);
           manager.touch(id);
           manager.releaseUserHold?.(id); // choosing it is coming back to it: a stop the user asked for earlier no longer applies
