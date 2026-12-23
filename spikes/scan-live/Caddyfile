@@ -1,0 +1,8 @@
+{
+	local_certs
+	skip_install_trust
+}
+demo.spk-live.test {
+	tls internal
+	reverse_proxy spk-live-target:80
+}
