@@ -4,7 +4,7 @@ import { AppShell, NotEnabled } from '../AppShell.tsx';
 import { Button, ErrorNote } from '../controls.tsx';
 import { SEVERITY_LABEL, SeverityBar, SeverityChip } from '../Severity.tsx';
 import { NO_FILTERS, SEVERITIES, applyFilters, classLabel, classOf, countByClass, countBySeverity, formatDuration, progressOf, stepsOf, type Filters, type Finding, type Severity } from '../findings-view.ts';
-import { REASON_LABEL, STATUS_LABEL, api, day, isActive, when, type FindingsView, type ScanItem, type ScanView } from '../scans-api.ts';
+import { REASON_LABEL, STATUS_LABEL, api, day, isActive, repeatBody, when, type FindingsView, type ScanItem, type ScanView } from '../scans-api.ts';
 import styles from './ScanDetail.module.css';
 
 const REFRESH_MS = 5000;
@@ -78,6 +78,24 @@ function Detail({ f, onClose }: { f: Finding; onClose: () => void }) {
   );
 }
 
+/** What was asked for, so a result can be read against it. Paths are shown as text. */
+function Settings({ scan, areas }: { scan: ScanItem; areas: { id: string; label: string }[] }) {
+  const o = scan.options;
+  if (!o) return null;
+  const names = (o.focus ?? []).map((f) => areas.find((a) => a.id === f)?.label ?? f);
+  return (
+    <details className={styles.settings}>
+      <summary>Scan settings</summary>
+      <dl className={styles.dl}>
+        <dt>Depth</dt><dd>{scan.profileLabel}, {formatDuration(scan.timeoutSeconds)} limit</dd>
+        <dt>Looked at</dt><dd>{names.length ? names.join(', ') : 'All areas'}</dd>
+        {o.startPaths && <><dt>Started from</dt><dd>{o.startPaths.join(', ')}</dd></>}
+        {o.skipPaths && <><dt>Asked to avoid</dt><dd>{o.skipPaths.join(', ')}</dd></>}
+      </dl>
+    </details>
+  );
+}
+
 /** One scan: where it is, and when it is over what it found, as a summary, a chart by class and a table to filter, with a panel for each finding. */
 export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = false }: { id: number; email: string; isAdmin?: boolean | undefined; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
   const back = `/gw/scans/${id}`;
@@ -132,7 +150,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
     const d = view?.domains.find((x) => x.domain === scan?.domain);
     if (!d || !scan || busy) return;
     setBusy(true); setError(null);
-    const r = await api<ScanView>('POST', '/gw/api/scans', back, { domainId: d.id, profile: scan.profile, timeoutSeconds: scan.timeoutSeconds });
+    const r = await api<ScanView>('POST', '/gw/api/scans', back, repeatBody(d.id, scan));
     setBusy(false);
     if (!r.ok) { setError(r.error); return; }
     const newest = r.data.scans.reduce<ScanItem | null>((a, s) => (a === null || s.id > a.id ? s : a), null);
@@ -163,7 +181,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
             </div>
             <div className={styles.actions}>
               {active && <button type="button" className={clsx(styles.btn, arm && styles.armed)} disabled={busy} onClick={() => void cancel()} onBlur={() => setArm(false)}>{busy ? 'Cancelling…' : arm ? 'Confirm cancel' : 'Cancel scan'}</button>}
-              {!active && view?.domains.some((d) => d.domain === scan.domain) && <Button disabled={busy} onClick={() => void again()}>{busy ? 'Starting…' : 'Scan again'}</Button>}
+              {!active && view?.domains.some((d) => d.domain === scan.domain) && <Button disabled={busy || view?.scans.some((x) => isActive(x.status))} title={view?.scans.some((x) => isActive(x.status)) ? 'Another scan is running. Wait for it or cancel it first.' : undefined} onClick={() => void again()}>{busy ? 'Starting…' : 'Scan again'}</Button>}
               {!active && (list?.length ?? 0) > 0 && (
                 <>
                   <a className={styles.btn} href={`/gw/api/scans/${id}/export?format=md`} download>Download report</a>
@@ -179,6 +197,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
             {scan.reason && <p className={styles.reason}>{REASON_LABEL[scan.reason] ?? 'It ended early.'}{scan.status === 'stopped' || scan.status === 'failed' ? ' Whatever was found before that is kept below.' : ''}</p>}
           </section>
 
+          <Settings scan={scan} areas={view?.focusAreas ?? []} />
           {active && <p className={styles.fine} role="status">Results appear here when the scan ends. This page updates by itself.</p>}
           {over && findings === null && <p className={styles.fine} role="status">Loading the results…</p>}
           {over && findings === 'error' && <ErrorNote>The findings could not be loaded.</ErrorNote>}

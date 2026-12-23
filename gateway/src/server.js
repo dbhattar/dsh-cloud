@@ -6,12 +6,13 @@ import { Audit } from './audit.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
-import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, scansPage, overviewPage, scanPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
+import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, scansPage, overviewPage, scanPage, newScanPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
 import { SandboxError, ScanError } from './db.js';
 import { SCAN_PROFILES } from './scans.js';
+import { DEFAULT_PRESET, FOCUS_AREAS, MAX_SKIP_PATHS, MAX_START_PATHS, SCAN_PRESETS } from './scan-options.js';
 import { exportJson, exportMarkdown, tally, tallyClasses } from './scan-findings.js';
 import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
@@ -119,13 +120,18 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
 
   const SCAN_STATUS = { not_found: 404, bad_request: 400, invalid: 400, not_verified: 409, busy: 409, daily_limit: 429, queue_full: 503, rate_limited: 429 };
   /** What the browser is shown of a scan: no ids of other accounts' rows, no backend detail. */
-  const scanItem = (x) => ({ id: x.id, domain: x.domain, profile: x.profile, profileLabel: SCAN_PROFILES[x.profile]?.label ?? x.profile, status: x.status, reason: x.reason, timeoutSeconds: x.timeoutSeconds, counts: x.counts, createdAt: x.createdAt, startedAt: x.startedAt, finishedAt: x.finishedAt });
+  const scanItem = (x) => ({ id: x.id, domain: x.domain, profile: x.profile, profileLabel: SCAN_PROFILES[x.profile]?.label ?? x.profile, status: x.status, reason: x.reason, timeoutSeconds: x.timeoutSeconds, counts: x.counts, createdAt: x.createdAt, startedAt: x.startedAt, finishedAt: x.finishedAt, options: x.options, notify: x.notify });
   const scanView = (user) => ({
     profiles: Object.entries(SCAN_PROFILES).map(([id, p]) => ({ id, label: p.label, description: p.description })),
     minSeconds: 300,
     maxSeconds: scans.limits.maxSeconds,
     defaultSeconds: scans.defaultSeconds,
     perDay: scans.limits.perDay,
+    left: Math.max(0, scans.limits.perDay - store.scansCreatedSince(user.id, Date.now() - 86_400_000)),
+    presets: Object.entries(SCAN_PRESETS).map(([id, p]) => ({ id, label: p.label, description: p.description, seconds: Math.min(p.seconds, scans.limits.maxSeconds), default: id === DEFAULT_PRESET })),
+    focusAreas: Object.entries(FOCUS_AREAS).map(([id, f]) => ({ id, label: f.label, description: f.description, available: f.available })),
+    maxStartPaths: MAX_START_PATHS,
+    maxSkipPaths: MAX_SKIP_PATHS,
     domains: store.domainsOf(user.id).filter((d) => d.status === 'verified').map((d) => ({ id: d.id, domain: d.domain })),
     scans: store.scansOf(user.id).map(scanItem),
   });
@@ -431,7 +437,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
     }
     // The scan-product pages. Where scanning is not available to the account (no grant, or no scans on this deployment) the page itself says so; with the
     // sandbox pages on they redirect to the dashboard as before. One scan's page is /gw/scans/ID: an id that is not this account's is answered by the page's own "not found".
-    const scanPageRoute = req.method === 'GET' ? /^\/gw\/(domains|scans|overview|scans\/([1-9][0-9]{0,15}))$/.exec(path) : null;
+    const scanPageRoute = req.method === 'GET' ? /^\/gw\/(domains|scans|overview|scans\/new|scans\/([1-9][0-9]{0,15}))$/.exec(path) : null;
     if (scanPageRoute) {
       const pageUser = userOf(req);
       if (!pageUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent(path)}` });
@@ -442,6 +448,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
       const html = scanPageRoute[1] === 'domains' ? domainsPage(common)
         : scanPageRoute[1] === 'scans' ? scansPage(common)
         : scanPageRoute[1] === 'overview' ? overviewPage(common)
+        : scanPageRoute[1] === 'scans/new' ? newScanPage(common)
         : scanPage({ ...common, id: Number(scanPageRoute[2]) });
       return send(res, 200, html, { 'cache-control': 'no-store' });
     }
@@ -615,7 +622,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
           let body;
           try { body = await readJson(req); } catch { throw new ScanError('bad_request', 'The request body must be a JSON object of up to 4 KB.'); }
           if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new ScanError('bad_request', 'The request body must be a JSON object.');
-          const made = scans.submit(user, { domainId: body.domainId, profile: body.profile, timeoutSeconds: body.timeoutSeconds }, clientIp(req));
+          const made = scans.submit(user, body, clientIp(req));
           return json(res, 201, { scan: made.id, ...scanView(user) });
         }
         if (id !== null && (scanRoute[2] === '/findings' || scanRoute[2] === '/export') && req.method === 'GET') {

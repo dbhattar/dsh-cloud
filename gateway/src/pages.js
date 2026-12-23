@@ -62,6 +62,11 @@ export function overviewPage({ email, isAdmin = false, enabled = true, sandboxUi
   return render('Overview', { page: 'overview', email, isAdmin, enabled, sandboxUi });
 }
 
+/** Authenticated top-level page: choose and start a scan (web/src/pages/NewScan.tsx); data from /gw/api/scans and /gw/api/domains. */
+export function newScanPage({ email, isAdmin = false, enabled = true, sandboxUi = true }) {
+  return render('New scan', { page: 'scan-new', email, isAdmin, enabled, sandboxUi });
+}
+
 /** Authenticated top-level page: one scan, its progress and its results (web/src/pages/ScanDetail.tsx); data from /gw/api/scans and /gw/api/scans/ID/findings. */
 export function scanPage({ email, id, isAdmin = false, enabled = true, sandboxUi = true }) {
   return render('Scan results', { page: 'scan', email, id, isAdmin, enabled, sandboxUi });

@@ -15,6 +15,7 @@
 // partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, start_failed, backend_failed, collect_failed, lost.
 import { SCAN_ACTIVE, ScanError } from './db.js';
 import { sanitiseFindings } from './scan-findings.js';
+import { focusSentence, optionSentences, parseChoices } from './scan-options.js';
 
 /** What the person can ask for. `auth_access` needs test credentials, which come with a later slice. */
 export const SCAN_PROFILES = Object.freeze({
@@ -31,16 +32,18 @@ export const SCAN_PROFILES = Object.freeze({
 export const TASK_SETTINGS = Object.freeze({ turbo: true, target_gate: false, coverage_enabled: true, task_mode: 'coverage' });
 
 /**
- * The task for one scan, built only from the verified host, a profile from the fixed menu and a number: no text from the person reaches ARTEX.
+ * The task for one scan, built from the verified host, a profile from the fixed menu, a number and the validated options (areas from a fixed menu, plain
+ * paths in a fixed sentence): no other text from the person reaches ARTEX.
  * ARTEX refuses a goal that names no target, so the host is written into it.
  */
-export function buildTask(host, profile, timeoutSeconds) {
+export function buildTask(host, profile, timeoutSeconds, options = null) {
   const p = SCAN_PROFILES[profile];
   if (!p) throw new Error(`unknown scan profile: ${profile}`);
+  const extra = optionSentences(options);
   return {
     name: `Scan of ${host}`,
     description: `Security test of ${host}, which belongs to the person who asked for this test. Only this host is in scope.`,
-    goal: `Find and report the vulnerabilities of the web application at https://${host}: ${p.focus}. Report each finding with evidence.`,
+    goal: `Find and report the vulnerabilities of the web application at https://${host}: ${focusSentence(options) ?? p.focus}. Report each finding with evidence.${extra.length ? ` ${extra.join(' ')}` : ''}`,
     timeout_seconds: timeoutSeconds,
     coverage_profile: profile,
     ...TASK_SETTINGS,
@@ -122,10 +125,11 @@ export class ScanManager {
    * Queue a scan of one of the account's verified domains. The domain is chosen by id from the account's own list, never typed, and it is
    * checked here again against the verified rows.
    */
-  submit(user, { domainId, profile, timeoutSeconds }, ip = null) {
+  submit(user, body, ip = null) {
+    const { domainId } = body;
     if (!Number.isSafeInteger(domainId) || domainId < 1) throw new ScanError('bad_request', 'Choose one of your verified domains.');
+    const { profile, timeoutSeconds: seconds, options, notify } = parseChoices(body, this.limits, this.defaultSeconds);
     if (typeof profile !== 'string' || !Object.hasOwn(SCAN_PROFILES, profile)) throw new ScanError('bad_request', 'Choose a scan type from the list.');
-    const seconds = timeoutSeconds === undefined ? this.defaultSeconds : timeoutSeconds;
     if (!Number.isInteger(seconds) || seconds < 300 || seconds > this.limits.maxSeconds) throw new ScanError('bad_request', `The time limit must be a whole number of seconds from 300 to ${this.limits.maxSeconds}.`);
     const d = this.store.domainOf(user.id, domainId);
     if (!d) throw new ScanError('not_found', 'No such domain.');
@@ -133,8 +137,9 @@ export class ScanManager {
     if (this.store.activeScanCount(user.id) >= 1) this.#refuse(user, 'busy', 'You already have a scan queued or running. Wait for it to finish or cancel it.', { domain: d.domain });
     if (this.store.scansCreatedSince(user.id, this.now() - DAY_MS) >= this.limits.perDay) this.#refuse(user, 'daily_limit', `You can start ${this.limits.perDay} scans a day. Try again later.`, { domain: d.domain });
     if (this.store.scansIn(['queued']).length >= this.limits.queueMax) this.#refuse(user, 'queue_full', 'Scans are busy right now. Try again in a few minutes.', { domain: d.domain });
-    const scan = this.store.createScan(user.id, { domain: d.domain, profile, timeoutSeconds: seconds }, this.now());
-    this.audit.record('scan.created', { userId: user.id, scanId: scan.id, domain: scan.domain, profile, seconds, ip });
+    const scan = this.store.createScan(user.id, { domain: d.domain, profile, timeoutSeconds: seconds, options, notify }, this.now());
+    // The paths themselves are not written to the audit trail, only how many.
+    this.audit.record('scan.created', { userId: user.id, scanId: scan.id, domain: scan.domain, profile, seconds, ip, ...(options ? { preset: options.preset ?? null, focus: options.focus?.length ?? 0, startPaths: options.startPaths?.length ?? 0, skipPaths: options.skipPaths?.length ?? 0 } : {}), notify });
     return scan;
   }
 
@@ -234,7 +239,7 @@ export class ScanManager {
 
   async #begin(scan) {
     try {
-      await this.backend.begin({ scanId: scan.id, userId: scan.userId, host: scan.domain, profile: scan.profile, task: buildTask(scan.domain, scan.profile, scan.timeoutSeconds) });
+      await this.backend.begin({ scanId: scan.id, userId: scan.userId, host: scan.domain, profile: scan.profile, task: buildTask(scan.domain, scan.profile, scan.timeoutSeconds, scan.options) });
       // A cancel while the instance was being made moved the scan on: do not resurrect it, and do not leave the instance behind.
       if (this.store.moveScan(scan.id, ['starting'], 'running', { startedAt: this.now() })) this.audit.record('scan.started', { userId: scan.userId, scanId: scan.id });
       else await this.backend.remove(scan.id).catch(() => {});

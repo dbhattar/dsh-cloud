@@ -1,6 +1,6 @@
 # Design: a scan-first product UI
 
-Written 2026-12-23. **Status: design approved by the owner; slice P0 is merged, P1 is built (branch `feature/scan-ui-app`), P2 to P4 are not started.** Claims are marked **(read)** (read in source, not run), **(live)** (seen in the Lima live check) or **(assumed)**.
+Written 2026-12-23. **Status: design approved by the owner; slices P0 and P1 are merged, P2 is split: P2a (customise a scan) is built on `feature/scan-customize`, P2b (budget stop and the email) and P3, P4 are not started.** Claims are marked **(read)** (read in source, not run), **(live)** (seen in the Lima live check) or **(assumed)**.
 
 Related: [design-scan-service.md](design-scan-service.md) (the scan service this UI sits on), [design-verified-domains.md](design-verified-domains.md) (which targets an account may scan), [research-artex.md](research-artex.md) (the tool, and the live check of 2026-12-23).
 
@@ -68,6 +68,14 @@ One shared app shell: a top bar with **Overview, Domains, Scans**, the account m
 - **Known gaps:** the panel is not a modal and does not trap focus (it sits beside the table, and on a phone below it); the progress bar shows time only until P2 supplies the token budget.
 
 ### P2. Customize a scan
+
+**Split.** P2a (this branch) is the New scan page and the backend that carries its choices. P2b is the budget stop and the finished-scan email, which are separate features with their own tests; the **Notify** option is therefore left off the form until P2b exists (the API already accepts and stores `notify`, but nothing reads it, and a checkbox that does nothing would be a false promise).
+
+**P2a as built.** Code: `gateway/src/scan-options.js` (presets, focus areas, the path validator, the parser), `scans.js` (`buildTask` with options, `submit`), `db.js` (`options` and `notify` columns, added in place), `web/src/pages/NewScan.tsx`, `web/src/scan-form.ts`. Changes from the plan: paths are at most 100 characters (30 paths must fit the 4 KB body cap), and the character set excludes `'` and backticks so a path is data inside double quotes; a request may send `preset` (new) or `profile` (older shape, still accepted, no options stored), not both; `focus` is left out of the request when every available area is chosen. The page is `/gw/scans/new`; the list page now has a **New scan** link instead of a form; the Overview's **Scan** button opens it with the domain chosen; **Scan again** repeats the choices; a scan's page has a collapsed **Scan settings** section.
+
+**Verified (run), P2a:** the validator and parser against a table of hostile paths and bodies; the exact goal sent to the backend; that the audit trail holds counts and not paths; an old database gaining the columns; the API refusals (all 400, nothing queued); another account seeing no choices; the form in headless Chromium (a host in a path is refused in place, an empty menu disables Start, authentication is disabled, a second scan is refused in place, the choices reach the stored row and the task, Scan again, a phone). Seventeen deliberate breakages each failed a test; one mutation (the explicit stray-percent check) survived because `decodeURIComponent` already refuses the same input, so the redundant check was removed.
+
+**Not verified:** that the focus sentences and the start and avoid paths change what ARTEX tests (needs a live scan; a Lima run with `spikes/scan-live/` can measure it with the owner's go-ahead); that a path longer than ARTEX's own limits is accepted by it; screen-reader use of the form.
 
 `/gw/scans/new` is one page with sections and a summary rail that stays in view, not a multi-page wizard.
 

@@ -50,7 +50,10 @@ export class ScanError extends Error {
 /** Scan states: a scan is active until it reaches one of the last three. */
 export const SCAN_ACTIVE = Object.freeze(['queued', 'starting', 'running', 'collecting']);
 export const SCAN_FINAL = Object.freeze(['done', 'stopped', 'failed']);
+const scanOptions = (text) => { try { const o = text ? JSON.parse(text) : null; return o !== null && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch { return null; } };
 const scanRow = (r) => ({
+  options: scanOptions(r.options),
+  notify: Number(r.notify ?? 0) === 1,
   id: Number(r.id),
   userId: Number(r.user_id),
   domain: r.domain,
@@ -193,6 +196,9 @@ export class Store {
     if (!inviteColumns.includes('created_by')) this.db.exec('ALTER TABLE invites ADD COLUMN created_by INTEGER');
     const feedbackColumns = this.db.prepare('PRAGMA table_info(feedback)').all().map((c) => c.name);
     if (!feedbackColumns.includes('read_at')) this.db.exec('ALTER TABLE feedback ADD COLUMN read_at INTEGER');
+    const scanColumns = this.db.prepare('PRAGMA table_info(scans)').all().map((c) => c.name);
+    if (!scanColumns.includes('options')) this.db.exec('ALTER TABLE scans ADD COLUMN options TEXT'); // the person\'s choices, validated JSON (gateway/src/scan-options.js)
+    if (!scanColumns.includes('notify')) this.db.exec('ALTER TABLE scans ADD COLUMN notify INTEGER NOT NULL DEFAULT 0');
     if (!columns.includes('suspended_at')) this.db.exec('ALTER TABLE users ADD COLUMN suspended_at INTEGER');
     if (!columns.includes('vol_key')) this.db.exec('ALTER TABLE users ADD COLUMN vol_key TEXT'); // NULL: an account that predates volume keys keeps the old volume names
     if (!columns.includes('mail_notices')) this.db.exec('ALTER TABLE users ADD COLUMN mail_notices INTEGER NOT NULL DEFAULT 1');
@@ -486,8 +492,8 @@ export class Store {
   // ---- scans: managed security scans of an account's verified domains (docs/design-scan-service.md) ----
 
   /** Queue a scan. `domain` is the host as verified when the scan is made; the row keeps its own copy. */
-  createScan(userId, { domain, profile, timeoutSeconds }, now = Date.now()) {
-    const r = this.db.prepare('INSERT INTO scans (user_id, domain, profile, timeout_seconds, created_at) VALUES (?, ?, ?, ?, ?)').run(userId, domain, profile, timeoutSeconds, now);
+  createScan(userId, { domain, profile, timeoutSeconds, options = null, notify = false }, now = Date.now()) {
+    const r = this.db.prepare('INSERT INTO scans (user_id, domain, profile, timeout_seconds, created_at, options, notify) VALUES (?, ?, ?, ?, ?, ?, ?)').run(userId, domain, profile, timeoutSeconds, now, options ? JSON.stringify(options) : null, notify ? 1 : 0);
     return this.scanById(Number(r.lastInsertRowid));
   }
   scanById(id) {
