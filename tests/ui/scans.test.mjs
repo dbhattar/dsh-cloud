@@ -70,22 +70,42 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await page.goto(`${base}/gw/scans`);
     await page.getByRole('heading', { name: 'Scans', exact: true }).waitFor();
     await page.getByText('Nothing to scan yet.').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'New scan' }).count(), 0, 'no way to start without a verified domain');
+    await page.goto(`${base}/gw/scans/new`);
+    await page.getByText('Nothing to scan yet.').waitFor();
     assert.equal(await page.getByRole('button', { name: 'Start scan' }).count(), 0, 'no form without a verified domain');
     await shot('scans-empty');
 
     // Starting a scan opens its own page.
     const dom = store.declareDomain(uid, 'app.example.org');
     store.markDomainChecked(uid, dom.id, true);
-    await page.goto(`${base}/gw/scans?domain=${dom.id}`);
+    await page.goto(`${base}/gw/scans/new?domain=${dom.id}`);
     await page.getByRole('button', { name: 'Start scan' }).waitFor();
-    assert.equal(await page.getByLabel('Domain').inputValue(), String(dom.id));
-    await page.getByLabel('Type').selectOption('recon_surface');
-    await page.getByLabel('Time limit (minutes)').fill('10');
+    assert.equal(await page.getByLabel('Domain', { exact: true }).inputValue(), String(dom.id));
+    assert.equal(await page.getByRole('radio', { name: /Standard/ }).isChecked(), true, 'standard is the default');
+    await shot('new-scan');
+    // Checks in the form: a path with a host is refused in place and the button waits; clearing a whole menu does the same.
+    await page.getByLabel('Do not touch').fill('https://evil.example/\n/logout');
+    await page.getByText('is not a plain path').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Start scan' }).isDisabled(), true);
+    await page.getByLabel('Do not touch').fill('/logout\n/admin\n/logout');
+    assert.equal(await page.getByRole('button', { name: 'Start scan' }).isEnabled(), true);
+    for (const name of ['Injection and input handling', 'Access control', 'Exposed files and configuration', 'Security headers and TLS']) await page.getByRole('checkbox', { name }).uncheck();
+    await page.getByText('Choose at least one area.').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Start scan' }).isDisabled(), true);
+    assert.equal(await page.getByRole('checkbox', { name: /Authentication and sessions/ }).isDisabled(), true, 'authentication waits for test accounts');
+    await page.getByRole('checkbox', { name: 'Security headers and TLS' }).check();
+    await page.getByRole('checkbox', { name: 'Injection and input handling' }).check();
+    await page.getByRole('radio', { name: /Quick/ }).check();
+    await page.getByLabel('Start from').fill('/app\n/api/v1');
+    await page.getByText('2 of 4 areas').waitFor();
+    await shot('new-scan-filled');
     await page.getByRole('button', { name: 'Start scan' }).click();
     await page.waitForURL(/\/gw\/scans\/\d+$/);
     const first = store.scansOf(uid)[0];
     assert.equal(first.timeoutSeconds, 600);
     assert.equal(first.profile, 'recon_surface');
+    assert.deepEqual(first.options, { preset: 'quick', focus: ['injection', 'headers_tls'], startPaths: ['/app', '/api/v1'], skipPaths: ['/logout', '/admin'] });
     await page.getByRole('heading', { name: 'app.example.org' }).waitFor();
     await status('queued').waitFor();
     await tickOn();
@@ -93,6 +113,20 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await page.getByRole('progressbar', { name: 'Time used' }).waitFor();
     assert.equal(await page.getByRole('listitem').filter({ hasText: 'Running' }).first().getAttribute('aria-current'), 'step', 'the timeline marks the current step');
     await shot('scan-running');
+
+    // One scan at a time: while one runs, Start is disabled on the form and says why, with a link to the running scan.
+    await page.goto(`${base}/gw/scans/new`);
+    await page.getByText('You already have a scan running').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Start scan' }).isDisabled(), true);
+    assert.equal(await page.getByRole('link', { name: 'Watch it' }).getAttribute('href'), `/gw/scans/${first.id}`);
+    await shot('new-scan-busy');
+    assert.equal(store.scansOf(uid).length, 1);
+    await page.goto(`${base}/gw/scans/${first.id}`);
+    await page.getByRole('heading', { name: 'app.example.org' }).waitFor();
+    // What was asked for is shown with the scan.
+    await page.getByText('Scan settings').click();
+    await page.getByText('/app, /api/v1').waitFor();
+    await page.getByText('/logout, /admin').waitFor();
 
     // Cancel needs a second click.
     await page.getByRole('button', { name: 'Cancel scan' }).click();
@@ -107,6 +141,8 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
 
     // A second scan runs to its end: the results page.
     await page.goto(`${base}/gw/scans`);
+    await page.getByRole('link', { name: 'New scan' }).click();
+    await page.waitForURL(`${base}/gw/scans/new`);
     await page.getByRole('button', { name: 'Start scan' }).click();
     await page.waitForURL(/\/gw\/scans\/\d+$/);
     const second = store.scansOf(uid)[0];
@@ -187,7 +223,7 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     assert.match(await page.getByRole('list', { name: 'Findings by severity' }).first().innerText().then((x) => x.replace(/\s+/g, ' ')), /1 critical 2 high 1 medium 1 low/);
     await shot('overview');
     await page.getByRole('link', { name: 'Scan', exact: true }).click();
-    await page.waitForURL(`${base}/gw/scans?domain=${dom.id}`);
+    await page.waitForURL(`${base}/gw/scans/new?domain=${dom.id}`);
 
     // Another account's scan is "not found", the same as an id that does not exist; no result is fetched for it.
     const c2 = await browser.newContext();
@@ -198,6 +234,9 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
       await p2.getByRole('heading', { name: 'That scan was not found.' }).waitFor();
     }
     await c2.close();
+
+    // Scan again repeats the choices of a customised scan: the first one was Quick with two areas and paths (it is over, so the second is, too).
+    assert.deepEqual(store.scansOf(uid).find((x) => x.id === first.id).options.focus, ['injection', 'headers_tls']);
 
     // Scan again from the results opens the new scan's page.
     await page.goto(`${base}/gw/scans/${second.id}`);
@@ -215,7 +254,7 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await shot('scan-results-dark');
     await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width: 390, height: 800 });
-    for (const path of [`/gw/scans/${second.id}`, '/gw/scans', '/gw/overview']) {
+    for (const path of [`/gw/scans/${second.id}`, '/gw/scans', '/gw/overview', '/gw/scans/new']) {
       await page.goto(base + path);
       await page.getByRole('navigation', { name: 'Main' }).waitFor();
       await page.waitForTimeout(300);

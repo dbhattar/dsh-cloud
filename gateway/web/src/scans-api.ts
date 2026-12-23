@@ -2,10 +2,15 @@
 import type { Finding, Status } from './findings-view.ts';
 
 export interface Counts { critical: number; high: number; medium: number; low: number }
-export interface ScanItem { id: number; domain: string; profile: string; profileLabel: string; status: Status; reason: string | null; timeoutSeconds: number; counts: Counts | null; createdAt: number; startedAt: number | null; finishedAt: number | null }
+export interface ScanOptions { preset?: string; focus?: string[]; startPaths?: string[]; skipPaths?: string[] }
+export interface ScanItem { options: ScanOptions | null; notify: boolean; id: number; domain: string; profile: string; profileLabel: string; status: Status; reason: string | null; timeoutSeconds: number; counts: Counts | null; createdAt: number; startedAt: number | null; finishedAt: number | null }
 export interface ScanView {
   profiles: { id: string; label: string; description: string }[];
   minSeconds: number; maxSeconds: number; defaultSeconds: number; perDay: number;
+  left: number;
+  presets: { id: string; label: string; description: string; seconds: number; default: boolean }[];
+  focusAreas: { id: string; label: string; description: string; available: boolean }[];
+  maxStartPaths: number; maxSkipPaths: number;
   domains: { id: number; domain: string }[];
   scans: ScanItem[];
 }
@@ -33,4 +38,10 @@ export async function api<T>(method: string, url: string, back: string, body?: u
   } catch {
     return { ok: false, error: 'Could not reach the server. Try again.', status: 0 };
   }
+}
+
+/** The request that repeats a scan with the same choices (a scan from before choices existed repeats by its type and time). */
+export function repeatBody(domainId: number, s: ScanItem): Record<string, unknown> {
+  const o = s.options;
+  return o?.preset ? { domainId, preset: o.preset, timeoutSeconds: s.timeoutSeconds, ...(o.focus ? { focus: o.focus } : {}), ...(o.startPaths ? { startPaths: o.startPaths } : {}), ...(o.skipPaths ? { skipPaths: o.skipPaths } : {}) } : { domainId, profile: s.profile, timeoutSeconds: s.timeoutSeconds };
 }

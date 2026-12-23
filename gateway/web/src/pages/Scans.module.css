@@ -54,3 +54,7 @@
   .table td:nth-child(5) { min-width: 0; }
   .actions { justify-content: flex-start; }
 }
+
+.newScan { display: inline-flex; align-items: center; height: 34px; padding: 0 16px; font-size: 14px; font-weight: 600; color: #fff; text-decoration: none; background: var(--dsw-alias-brand-primary); border-radius: var(--dsw-radius-md); }
+.newScan:hover { filter: brightness(1.08); }
+.newScan:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }

@@ -13,6 +13,7 @@ type BootPage =
   | { page: 'domains'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
   | { page: 'scans'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
   | { page: 'overview'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
+  | { page: 'scan-new'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
   | { page: 'scan'; id: number; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
   | { page: 'shell'; email: string; src: string; workspaceName?: string };
 

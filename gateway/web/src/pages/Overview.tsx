@@ -14,7 +14,7 @@ function FirstSteps({ hasDomain, hasVerified }: { hasDomain: boolean; hasVerifie
   const steps = [
     { done: hasDomain, title: 'Add a domain', text: 'Name a site you own or are authorised in writing to test.', href: '/gw/domains', cta: 'Add a domain' },
     { done: hasVerified, title: 'Verify it', text: 'Publish one DNS record to prove you control it. Nothing is scanned before that.', href: '/gw/domains', cta: 'Verify a domain' },
-    { done: false, title: 'Run a scan', text: 'Choose a depth and what to look at. Results appear here as they are found.', href: '/gw/scans', cta: 'Start a scan' },
+    { done: false, title: 'Run a scan', text: 'Choose a depth and what to look at. Results appear here as they are found.', href: '/gw/scans/new', cta: 'Start a scan' },
   ];
   const next = steps.findIndex((s) => !s.done);
   return (
@@ -49,7 +49,7 @@ function DomainCard({ d, last }: { d: DomainItem; last: ScanItem | undefined }) 
         <p className={styles.fine}>{verified ? 'Not scanned yet.' : 'Verify this domain to scan it.'}</p>
       )}
       <div className={styles.cardActions}>
-        {verified && <a className={styles.primary} href={`/gw/scans?domain=${d.id}`}>{last && isActive(last.status) ? 'Scan again' : 'Scan'}</a>}
+        {verified && <a className={styles.primary} href={`/gw/scans/new?domain=${d.id}`}>{last && isActive(last.status) ? 'Scan again' : 'Scan'}</a>}
         {!verified && <a className={styles.secondary} href="/gw/domains">Finish verification</a>}
         {last && <a className={styles.secondary} href={`/gw/scans/${last.id}`}>View results</a>}
       </div>

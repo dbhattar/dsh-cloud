@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell, NotEnabled } from '../AppShell.tsx';
-import { Button, ErrorNote } from '../controls.tsx';
+import { ErrorNote } from '../controls.tsx';
 import { SeverityBar } from '../Severity.tsx';
 import { formatDuration, type Status } from '../findings-view.ts';
 import { STATUS_LABEL, api, isActive, when, type ScanItem, type ScanView } from '../scans-api.ts';
@@ -13,26 +13,14 @@ const STATUSES: Status[] = ['queued', 'starting', 'running', 'collecting', 'done
 /** Every scan of the account with filters, and a form to start one. A row opens the scan's own results page. */
 export function Scans({ email, isAdmin, enabled = true, sandboxUi = false }: { email: string; isAdmin?: boolean | undefined; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
   const [view, setView] = useState<ScanView | null>(null);
-  const [domainId, setDomainId] = useState<number | ''>('');
-  const [profile, setProfile] = useState('');
-  const [minutes, setMinutes] = useState<number | null>(null);
-  const [busy, setBusy] = useState<number | 'start' | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
   const [arm, setArm] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fDomain, setFDomain] = useState('');
   const [fStatus, setFStatus] = useState('');
   const live = useRef(true);
-  const wanted = useRef<number | null>(new URLSearchParams(location.search).get('domain') ? Number(new URLSearchParams(location.search).get('domain')) : null);
 
-  const adopt = useCallback((v: ScanView) => {
-    setView(v);
-    setProfile((p) => p || v.profiles[0]?.id || '');
-    setMinutes((m) => m ?? Math.round(v.defaultSeconds / 60));
-    setDomainId((d) => {
-      if (wanted.current !== null && v.domains.some((x) => x.id === wanted.current)) { const w = wanted.current; wanted.current = null; return w; }
-      return d !== '' && v.domains.some((x) => x.id === d) ? d : v.domains[0]?.id ?? '';
-    });
-  }, []);
+  const adopt = useCallback((v: ScanView) => setView(v), []);
   const load = useCallback(async () => {
     const r = await api<ScanView>('GET', '/gw/api/scans', '/gw/scans');
     if (!live.current) return;
@@ -47,13 +35,6 @@ export function Scans({ email, isAdmin, enabled = true, sandboxUi = false }: { e
   }, [anyActive, load]);
   useEffect(() => { if (arm === null) return; const t = setTimeout(() => setArm(null), 5000); return () => clearTimeout(t); }, [arm]);
 
-  const start = async () => {
-    if (domainId === '' || !profile || minutes === null || busy !== null) return;
-    setBusy('start'); setError(null);
-    const r = await api<ScanView>('POST', '/gw/api/scans', '/gw/scans', { domainId, profile, timeoutSeconds: minutes * 60 });
-    setBusy(null);
-    if (r.ok) { adopt(r.data); const newest = r.data.scans.reduce<ScanItem | null>((a, s) => (a === null || s.id > a.id ? s : a), null); if (newest) location.href = `/gw/scans/${newest.id}`; } else setError(r.error);
-  };
   const cancel = async (s: ScanItem) => {
     if (arm !== s.id) { setArm(s.id); return; }
     setArm(null); setBusy(s.id); setError(null);
@@ -66,12 +47,11 @@ export function Scans({ email, isAdmin, enabled = true, sandboxUi = false }: { e
   const scanned = useMemo(() => [...new Set((view?.scans ?? []).map((s) => s.domain))].sort(), [view]);
 
   if (!enabled) return <AppShell email={email} isAdmin={isAdmin} sandboxUi={sandboxUi} current="scans"><NotEnabled /></AppShell>;
-  const chosen = view?.profiles.find((p) => p.id === profile);
   return (
     <AppShell email={email} isAdmin={isAdmin} sandboxUi={sandboxUi} current="scans">
       <div>
         <h1 className={styles.title}>Scans</h1>
-        <p className={styles.lead}>Scan one of your verified domains for security problems. Only systems you own or are authorised in writing to test.</p>
+        <p className={styles.lead}>Every scan of your domains, and what each found.</p>
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}
       {view === null && !error && <p className={styles.fine} role="status">Loading…</p>}
@@ -81,32 +61,7 @@ export function Scans({ email, isAdmin, enabled = true, sandboxUi = false }: { e
           <p className={styles.fine}>A scan needs a domain you have proved you control. <a href="/gw/domains">Add and verify one</a> first.</p>
         </section>
       )}
-      {view !== null && view.domains.length > 0 && (
-        <form className={styles.form} onSubmit={(e) => { e.preventDefault(); void start(); }}>
-          <h2 className={styles.formTitle}>New scan</h2>
-          <div className={styles.formGrid}>
-            <div className={styles.fieldBox}>
-              <label className={styles.label} htmlFor="scan-domain">Domain</label>
-              <select id="scan-domain" className={styles.select} value={domainId} onChange={(e) => setDomainId(Number(e.target.value))}>
-                {view.domains.map((d) => <option key={d.id} value={d.id}>{d.domain}</option>)}
-              </select>
-            </div>
-            <div className={styles.fieldBox}>
-              <label className={styles.label} htmlFor="scan-profile">Type</label>
-              <select id="scan-profile" className={styles.select} value={profile} onChange={(e) => setProfile(e.target.value)}>
-                {view.profiles.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-              </select>
-            </div>
-            <div className={styles.fieldBox}>
-              <label className={styles.label} htmlFor="scan-minutes">Time limit (minutes)</label>
-              <input id="scan-minutes" className={styles.select} type="number" inputMode="numeric" min={Math.ceil(view.minSeconds / 60)} max={Math.floor(view.maxSeconds / 60)} value={minutes ?? ''} onChange={(e) => setMinutes(e.target.value === '' ? null : Number(e.target.value))} />
-            </div>
-          </div>
-          {chosen && <p className={styles.profileHelp}>{chosen.description}</p>}
-          <p className={styles.fine}>You can start {view.perDay} scans a day, one at a time. The domain must serve HTTPS.</p>
-          <div><Button disabled={busy !== null || domainId === '' || !profile || minutes === null}>{busy === 'start' ? 'Starting…' : 'Start scan'}</Button></div>
-        </form>
-      )}
+      {view !== null && view.domains.length > 0 && <div><a className={styles.newScan} href="/gw/scans/new">New scan</a></div>}
       {view !== null && view.scans.length > 0 && (
         <section aria-labelledby="all-scans">
           <div className={styles.listHead}>
