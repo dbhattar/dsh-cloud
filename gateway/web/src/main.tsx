@@ -4,6 +4,8 @@ import { startAnalytics } from './analytics.ts';
 import { readBoot } from './boot.ts';
 import { Admin } from './pages/Admin.tsx';
 import { Domains } from './pages/Domains.tsx';
+import { Overview } from './pages/Overview.tsx';
+import { ScanDetail } from './pages/ScanDetail.tsx';
 import { Scans } from './pages/Scans.tsx';
 import { Feedback } from './pages/Feedback.tsx';
 import { Launching } from './pages/Launching.tsx';
@@ -44,6 +46,8 @@ function App() {
     case 'sandboxes': return <SandboxGrid {...boot} />;
     case 'domains': return <Domains {...boot} />;
     case 'scans': return <Scans {...boot} />;
+    case 'overview': return <Overview {...boot} />;
+    case 'scan': return <ScanDetail {...boot} />;
     case 'admin': return <Admin {...boot} />;
   }
 }

@@ -10,8 +10,10 @@ type BootPage =
   | { page: 'launching'; stages: string[] }
   | { page: 'admin'; email: string; csrf: string }
   | { page: 'sandboxes'; email: string; workspaceName?: string }
-  | { page: 'domains'; email: string; enabled?: boolean; sandboxUi?: boolean }
-  | { page: 'scans'; email: string; enabled?: boolean; sandboxUi?: boolean }
+  | { page: 'domains'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
+  | { page: 'scans'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
+  | { page: 'overview'; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
+  | { page: 'scan'; id: number; email: string; isAdmin?: boolean; enabled?: boolean; sandboxUi?: boolean }
   | { page: 'shell'; email: string; src: string; workspaceName?: string };
 
 export function readBoot(): Boot {

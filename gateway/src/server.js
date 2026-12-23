@@ -6,20 +6,20 @@ import { Audit } from './audit.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
-import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, scansPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
+import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, scansPage, overviewPage, scanPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
 import { SandboxError, ScanError } from './db.js';
 import { SCAN_PROFILES } from './scans.js';
-import { exportJson, exportMarkdown, tally } from './scan-findings.js';
+import { exportJson, exportMarkdown, tally, tallyClasses } from './scan-findings.js';
 import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
 const COOKIE = 'gw_session';
 /** Where signing in lands when no page was asked for: the all-sandboxes page, not straight into the active sandbox. */
 const SANDBOXES_PAGE = '/gw/sandboxes';
-const SCANS_HOME = '/gw/scans'; // where people land when the sandbox pages are hidden (SANDBOX_UI off)
+const SCANS_HOME = '/gw/overview'; // where people land when the sandbox pages are hidden (SANDBOX_UI off)
 /** What a sign-up says for each state of an invite code. */
 const INVITE_MESSAGES = {
   missing: 'Enter your invite code.',
@@ -429,19 +429,21 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
       if (!cfg.sandboxUi) return send(res, 303, '', { location: HOME });
       return send(res, 200, sandboxesPage({ email: gridUser.email, workspaceName: cfg.workspaceName }), { 'cache-control': 'no-store' });
     }
-    if (path === '/gw/domains' && req.method === 'GET') {
-      const domUser = userOf(req);
-      if (!domUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/domains')}` });
-      const domEnabled = kindsFor(domUser).includes('artex');
-      if (!domEnabled && cfg.sandboxUi) return send(res, 303, '', { location: SANDBOXES_PAGE });
-      return send(res, 200, domainsPage({ email: domUser.email, enabled: domEnabled, sandboxUi: cfg.sandboxUi }), { 'cache-control': 'no-store' });
-    }
-    if (path === '/gw/scans' && req.method === 'GET') {
-      const scanUser = userOf(req);
-      if (!scanUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/scans')}` });
-      const scanEnabled = Boolean(scans) && kindsFor(scanUser).includes('artex');
-      if (!scanEnabled && cfg.sandboxUi) return send(res, 303, '', { location: SANDBOXES_PAGE });
-      return send(res, 200, scansPage({ email: scanUser.email, enabled: scanEnabled, sandboxUi: cfg.sandboxUi }), { 'cache-control': 'no-store' });
+    // The scan-product pages. Where scanning is not available to the account (no grant, or no scans on this deployment) the page itself says so; with the
+    // sandbox pages on they redirect to the dashboard as before. One scan's page is /gw/scans/ID: an id that is not this account's is answered by the page's own "not found".
+    const scanPageRoute = req.method === 'GET' ? /^\/gw\/(domains|scans|overview|scans\/([1-9][0-9]{0,15}))$/.exec(path) : null;
+    if (scanPageRoute) {
+      const pageUser = userOf(req);
+      if (!pageUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent(path)}` });
+      const needsScans = scanPageRoute[1] !== 'domains';
+      const enabled = kindsFor(pageUser).includes('artex') && (!needsScans || Boolean(scans));
+      if (!enabled && cfg.sandboxUi) return send(res, 303, '', { location: SANDBOXES_PAGE });
+      const common = { email: pageUser.email, isAdmin: pageUser.isAdmin, enabled, sandboxUi: cfg.sandboxUi };
+      const html = scanPageRoute[1] === 'domains' ? domainsPage(common)
+        : scanPageRoute[1] === 'scans' ? scansPage(common)
+        : scanPageRoute[1] === 'overview' ? overviewPage(common)
+        : scanPage({ ...common, id: Number(scanPageRoute[2]) });
+      return send(res, 200, html, { 'cache-control': 'no-store' });
     }
     if (path === '/gw/feedback') {
       const fbUser = userOf(req);
@@ -620,7 +622,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
           // Findings are the account's own rows, found by account and id together: another account's scan answers exactly like one that does not exist.
           const found = store.findingsOf(user.id, id);
           if (found === null) throw new ScanError('not_found', 'No such scan.');
-          if (scanRoute[2] === '/findings') return json(res, 200, { findings: found, summary: tally(found) });
+          if (scanRoute[2] === '/findings') return json(res, 200, { findings: found, summary: tally(found), byClass: tallyClasses(found) });
           const format = new URL(req.url, 'http://x').searchParams.get('format') ?? 'md';
           if (format !== 'md' && format !== 'json') throw new ScanError('bad_request', 'The format must be md or json.');
           const one = store.scanOf(user.id, id);

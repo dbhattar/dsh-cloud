@@ -48,13 +48,23 @@ export function sandboxesPage({ email, workspaceName = 'Workspace' }) {
 }
 
 /** Authenticated top-level page: the domains an account declares and proves it controls (web/src/pages/Domains.tsx); data from /gw/api/domains. */
-export function domainsPage({ email, enabled = true, sandboxUi = true }) {
-  return render('Your domains', { page: 'domains', email, enabled, sandboxUi });
+export function domainsPage({ email, isAdmin = false, enabled = true, sandboxUi = true }) {
+  return render('Your domains', { page: 'domains', email, isAdmin, enabled, sandboxUi });
 }
 
 /** Authenticated top-level page: managed security scans of the account's verified domains (web/src/pages/Scans.tsx); data from /gw/api/scans. */
-export function scansPage({ email, enabled = true, sandboxUi = true }) {
-  return render('Your scans', { page: 'scans', email, enabled, sandboxUi });
+export function scansPage({ email, isAdmin = false, enabled = true, sandboxUi = true }) {
+  return render('Your scans', { page: 'scans', email, isAdmin, enabled, sandboxUi });
+}
+
+/** Authenticated top-level page: the account's domains and latest results at a glance (web/src/pages/Overview.tsx); data from /gw/api/domains and /gw/api/scans. */
+export function overviewPage({ email, isAdmin = false, enabled = true, sandboxUi = true }) {
+  return render('Overview', { page: 'overview', email, isAdmin, enabled, sandboxUi });
+}
+
+/** Authenticated top-level page: one scan, its progress and its results (web/src/pages/ScanDetail.tsx); data from /gw/api/scans and /gw/api/scans/ID/findings. */
+export function scanPage({ email, id, isAdmin = false, enabled = true, sandboxUi = true }) {
+  return render('Scan results', { page: 'scan', email, id, isAdmin, enabled, sandboxUi });
 }
 
 /**

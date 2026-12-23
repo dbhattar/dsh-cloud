@@ -65,29 +65,28 @@ test('scan-first: the scanning login, landing on scans, no link to a sandbox pag
 
     // Signing in lands on the scans page.
     await signIn('maya@example.com');
-    await page.waitForURL(`${base}/gw/scans`);
-    await page.getByRole('heading', { name: 'Your scans' }).waitFor();
-    await shot('scans-home');
+    await page.waitForURL(`${base}/gw/overview`);
+    await shot('overview-home');
 
     // No page links to the dashboard or the workspace.
-    for (const path of ['/gw/scans', '/gw/domains']) {
+    for (const path of ['/gw/overview', '/gw/scans', '/gw/domains']) {
       await page.goto(base + path);
       await page.getByRole('navigation', { name: 'Main' }).waitFor();
       const hrefs = await page.locator('a[href]').evaluateAll((as) => as.map((a) => a.getAttribute('href')));
-      assert.ok(hrefs.includes('/gw/domains') && hrefs.includes('/gw/scans'), `${path} links the two scan pages`);
+      assert.ok(hrefs.includes('/gw/overview') && hrefs.includes('/gw/domains') && hrefs.includes('/gw/scans'), `${path} links the three places`);
       assert.ok(!hrefs.some((h) => /^\/gw\/sandboxes|^\/$/.test(h ?? '')), `${path} has no link to a sandbox page: ${hrefs.join(', ')}`);
       assert.ok(!/sandbox|dashboard/i.test(await page.locator('body').innerText()), `${path} does not mention sandboxes or a dashboard`);
     }
 
     // The old addresses lead home.
     await page.goto(`${base}/gw/sandboxes`);
-    await page.waitForURL(`${base}/gw/scans`);
+    await page.waitForURL(`${base}/gw/overview`);
     await page.goto(`${base}/`);
-    await page.waitForURL(`${base}/gw/scans`);
+    await page.waitForURL(`${base}/gw/overview`);
 
     // A phone: the login and the scans page do not scroll sideways.
     await page.setViewportSize({ width: 390, height: 800 });
-    for (const path of ['/gw/scans', '/gw/domains']) {
+    for (const path of ['/gw/overview', '/gw/scans', '/gw/domains']) {
       await page.goto(base + path);
       await page.getByRole('navigation', { name: 'Main' }).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${path} fits a 390 px screen`);
@@ -102,7 +101,7 @@ test('scan-first: the scanning login, landing on scans, no link to a sandbox pag
     await p2.getByLabel('Email').fill('plain@example.com');
     await p2.getByLabel('Password').fill(PW);
     await p2.getByRole('button', { name: 'Sign in' }).click();
-    await p2.waitForURL(`${base}/gw/scans`);
+    await p2.waitForURL(`${base}/gw/overview`);
     await p2.getByText('Scanning is not enabled for your account yet.').waitFor();
     assert.equal(await p2.getByRole('button', { name: 'Start scan' }).count(), 0);
     await other.close();

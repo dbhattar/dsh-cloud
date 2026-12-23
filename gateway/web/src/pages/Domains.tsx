@@ -1,7 +1,6 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BrandWordmark } from '../BrandWordmark.tsx';
-import { HeaderNav, NotEnabled } from '../HeaderNav.tsx';
+import { AppShell, NotEnabled } from '../AppShell.tsx';
 import { Button, ErrorNote, inputClass } from '../controls.tsx';
 import styles from './Domains.module.css';
 
@@ -40,7 +39,7 @@ function Copyable({ label, value }: { label: string; value: string }) {
 }
 
 /** The domains the account has declared: the DNS record to publish for each, a way to check it, and which are verified. */
-export function Domains({ email, enabled = true, sandboxUi = true }: { email: string; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
+export function Domains({ email, isAdmin, enabled = true, sandboxUi = false }: { email: string; isAdmin?: boolean | undefined; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
   const [view, setView] = useState<DomainView | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState<number | 'add' | null>(null);
@@ -66,28 +65,9 @@ export function Domains({ email, enabled = true, sandboxUi = true }: { email: st
   };
 
   const domains = view?.domains ?? null;
-  if (!enabled) {
-    return (
-      <div className={styles.page}>
-        <header className={styles.bar}>
-          <BrandWordmark size={16} className={styles.brand} />
-          <HeaderNav sandboxUi={sandboxUi} current="domains" className={styles.back} />
-          <span className={styles.email}>{email}</span>
-          <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
-        </header>
-        <main className={styles.main}><NotEnabled className={styles.empty} titleClass={styles.emptyTitle} fineClass={styles.fine} /></main>
-      </div>
-    );
-  }
+  if (!enabled) return <AppShell email={email} isAdmin={isAdmin} sandboxUi={sandboxUi} current="domains"><NotEnabled /></AppShell>;
   return (
-    <div className={styles.page}>
-      <header className={styles.bar}>
-        <BrandWordmark size={16} className={styles.brand} />
-        <HeaderNav sandboxUi={sandboxUi} current="domains" className={styles.back} />
-        <span className={styles.email}>{email}</span>
-        <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
-      </header>
-      <main className={styles.main}>
+    <AppShell email={email} isAdmin={isAdmin} sandboxUi={sandboxUi} current="domains">
         <div>
           <h1 className={styles.title}>Your domains</h1>
           <p className={styles.lead}>{sandboxUi ? 'Prove you control a domain, and it becomes one your ARTEX sandbox is allowed to test.' : 'Prove you control a domain, and you can scan it.'} Only add systems you own or are authorised in writing to test.</p>
@@ -139,7 +119,6 @@ export function Domains({ email, enabled = true, sandboxUi = true }: { email: st
             ))}
           </ul>
         )}
-      </main>
-    </div>
+    </AppShell>
   );
 }
