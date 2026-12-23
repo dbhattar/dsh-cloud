@@ -48,3 +48,9 @@
   .rowLink { grid-template-columns: 1fr; gap: 6px; }
   .cards { grid-template-columns: 1fr; }
 }
+
+.trend { display: grid; gap: 4px; }
+.trendBars { display: flex; align-items: flex-end; gap: 8px; height: 46px; }
+.trendCol { display: grid; justify-items: center; gap: 2px; min-width: 18px; }
+.trendNo { font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-secondary); }
+.trendBar { display: block; width: 14px; border-radius: 3px 3px 0 0; background: var(--dsw-alias-brand-primary); }

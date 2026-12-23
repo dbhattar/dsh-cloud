@@ -4,7 +4,7 @@ import { AppShell, NotEnabled } from '../AppShell.tsx';
 import { Button, ErrorNote } from '../controls.tsx';
 import { SEVERITY_LABEL, SeverityBar, SeverityChip } from '../Severity.tsx';
 import { NO_FILTERS, SEVERITIES, applyFilters, classLabel, classOf, countByClass, countBySeverity, formatDuration, progressOf, stepsOf, type Filters, type Finding, type Severity } from '../findings-view.ts';
-import { REASON_LABEL, STATUS_LABEL, api, day, isActive, repeatBody, when, type FindingsView, type ScanItem, type ScanView } from '../scans-api.ts';
+import { REASON_LABEL, STATUS_LABEL, api, day, isActive, repeatBody, when, type Compare, type FindingsView, type ScanItem, type ScanView } from '../scans-api.ts';
 import styles from './ScanDetail.module.css';
 
 const REFRESH_MS = 5000;
@@ -102,6 +102,28 @@ function Settings({ scan, areas }: { scan: ScanItem; areas: { id: string; label:
   );
 }
 
+/** What changed since the previous scan of this domain, in words that do not overclaim: a finding not seen again is not necessarily fixed. */
+function Changes({ c, onOnlyNew, onlyNew }: { c: Compare; onOnlyNew: (on: boolean) => void; onlyNew: boolean }) {
+  return (
+    <section className={styles.card} aria-labelledby="changes-h">
+      <h2 id="changes-h" className={styles.h2}>Since the previous scan</h2>
+      <p className={styles.fine}>Compared with <a href={`/gw/scans/${c.previousId}`}>the scan of {c.previousAt ? day(c.previousAt) : 'earlier'}</a>.</p>
+      <p className={styles.big}>{c.counts.new} new · {c.counts.still} still present · {c.counts.gone} not seen this time</p>
+      <label className={styles.fine}><input type="checkbox" checked={onlyNew} onChange={(e) => onOnlyNew(e.target.checked)} /> Show only new findings</label>
+      <p className={styles.fine}>Scans are not repeatable to the letter: a model words and finds things a little differently each time. “Not seen this time” does not mean fixed{c.partial ? ', and this scan stopped early, so it may simply not have reached those places' : ''}. Matching is by class, title and place.</p>
+      {c.counts.gone > 0 && (
+        <details>
+          <summary>Not seen this time ({c.counts.gone})</summary>
+          <ul className={styles.goneList}>
+            {c.gone.map((g, i) => <li key={i}><SeverityChip severity={g.severity} /> {g.name} <span className={styles.muted}>{classLabel(g.vulnclass || 'unclassified')}</span></li>)}
+          </ul>
+          {c.counts.gone > c.gone.length && <p className={styles.fine}>And {c.counts.gone - c.gone.length} more.</p>}
+        </details>
+      )}
+    </section>
+  );
+}
+
 /** One scan: where it is, and when it is over what it found, as a summary, a chart by class and a table to filter, with a panel for each finding. */
 export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = false }: { id: number; email: string; isAdmin?: boolean | undefined; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
   const back = `/gw/scans/${id}`;
@@ -165,7 +187,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
 
   if (!enabled) return <AppShell email={email} isAdmin={isAdmin} sandboxUi={sandboxUi} current="scans"><NotEnabled /></AppShell>;
   const missing = view !== null && scan === null;
-  const filtered = filters.severities.length > 0 || filters.vulnclass !== null || filters.query.trim() !== '';
+  const filtered = filters.severities.length > 0 || filters.vulnclass !== null || filters.query.trim() !== '' || filters.onlyNew;
   return (
     <AppShell email={email} isAdmin={isAdmin} sandboxUi={sandboxUi} current="scans">
       <nav aria-label="Breadcrumb" className={styles.crumbs}><a href="/gw/scans">Scans</a><span aria-hidden="true"> / </span><span>{scan ? scan.domain : 'Scan'}</span></nav>
@@ -227,6 +249,8 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
                 </section>
               </div>
 
+              {findings !== null && findings !== 'error' && findings.compare && <Changes c={findings.compare} onlyNew={filters.onlyNew} onOnlyNew={(on) => setFilters((f) => ({ ...f, onlyNew: on }))} />}
+
               <section aria-labelledby="findings-h">
                 <h2 id="findings-h" className={styles.h2}>Findings</h2>
                 <div className={styles.toolbar}>
@@ -248,7 +272,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
                         {shown.map((f, i) => (
                           <tr key={i} className={clsx(picked === f && styles.rowOn)}>
                             <td><SeverityChip severity={f.severity} /></td>
-                            <td><button type="button" className={styles.rowButton} aria-pressed={picked === f} onClick={() => setPicked(picked === f ? null : f)}>{f.name}</button></td>
+                            <td><button type="button" className={styles.rowButton} aria-pressed={picked === f} onClick={() => setPicked(picked === f ? null : f)}>{f.name}</button>{f.change === 'new' && <span className={styles.newTag}>New</span>}</td>
                             <td className={styles.muted}>{classLabel(classOf(f))}</td>
                             <td className={styles.muted}>{f.assets[0] ?? ''}{f.assets.length > 1 ? ` +${f.assets.length - 1}` : ''}</td>
                           </tr>

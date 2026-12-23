@@ -4,6 +4,7 @@ import { AppShell, NotEnabled } from '../AppShell.tsx';
 import { ErrorNote } from '../controls.tsx';
 import { SeverityBar } from '../Severity.tsx';
 import { ACTIVE, STATUS_LABEL, api, day, isActive, when, type DomainItem, type ScanItem, type ScanView } from '../scans-api.ts';
+import { trendOf, trendWords, type TrendPoint } from '../findings-view.ts';
 import styles from './Overview.module.css';
 
 const DOMAIN_STATUS = { pending: 'Not checked yet', verified: 'Verified', failed: 'Record not found yet' } as const;
@@ -32,8 +33,27 @@ function FirstSteps({ hasDomain, hasVerified }: { hasDomain: boolean; hasVerifie
   );
 }
 
-function DomainCard({ d, last }: { d: DomainItem; last: ScanItem | undefined }) {
+/** Bars for the serious findings of the last few scans, with the same numbers and a sentence for anyone who cannot see them. */
+function Trend({ points, words }: { points: TrendPoint[]; words: string }) {
+  const max = Math.max(1, ...points.map((p) => p.serious));
+  return (
+    <div className={styles.trend}>
+      <div className={styles.trendBars} aria-hidden="true">
+        {points.map((p) => (
+          <span key={p.id} className={styles.trendCol} title={`${day(p.at)}: ${p.serious}`}>
+            <span className={styles.trendNo}>{p.serious}</span>
+            <span className={styles.trendBar} style={{ height: `${Math.max(3, Math.round((p.serious / max) * 28))}px` }} />
+          </span>
+        ))}
+      </div>
+      <p className={styles.fine}>{words}</p>
+    </div>
+  );
+}
+
+function DomainCard({ d, last, trend }: { d: DomainItem; last: ScanItem | undefined; trend: TrendPoint[] }) {
   const verified = d.status === 'verified';
+  const words = trendWords(trend);
   return (
     <li className={clsx(styles.card, verified && styles.verified)}>
       <div className={styles.cardHead}>
@@ -48,6 +68,7 @@ function DomainCard({ d, last }: { d: DomainItem; last: ScanItem | undefined }) 
       ) : (
         <p className={styles.fine}>{verified ? 'Not scanned yet.' : 'Verify this domain to scan it.'}</p>
       )}
+      {words && <Trend points={trend} words={words} />}
       <div className={styles.cardActions}>
         {verified && <a className={styles.primary} href={`/gw/scans/new?domain=${d.id}`}>{last && isActive(last.status) ? 'Scan again' : 'Scan'}</a>}
         {!verified && <a className={styles.secondary} href="/gw/domains">Finish verification</a>}
@@ -95,7 +116,7 @@ export function Overview({ email, isAdmin, enabled = true, sandboxUi = false }: 
             <h2 id="domains-h" className={styles.h2}>Domains</h2>
             <a className={styles.more} href="/gw/domains">Manage domains</a>
           </div>
-          <ul className={styles.cards}>{domains.map((d) => <DomainCard key={d.id} d={d} last={lastOf(d.domain)} />)}</ul>
+          <ul className={styles.cards}>{domains.map((d) => <DomainCard key={d.id} d={d} last={lastOf(d.domain)} trend={trendOf(scans, d.domain)} />)}</ul>
         </section>
       )}
       {loaded && scans.length > 0 && (

@@ -13,7 +13,7 @@ import { usageProblem } from './states.js';
 import { SandboxError, ScanError } from './db.js';
 import { SCAN_PROFILES } from './scans.js';
 import { DEFAULT_PRESET, FOCUS_AREAS, MAX_SKIP_PATHS, MAX_START_PATHS, SCAN_PRESETS } from './scan-options.js';
-import { exportJson, exportMarkdown, tally, tallyClasses } from './scan-findings.js';
+import { compareFindings, exportJson, exportMarkdown, tally, tallyClasses } from './scan-findings.js';
 import { CredentialError, cleanCredential, createVault } from './scan-credentials.js';
 import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
@@ -679,7 +679,17 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
           // Findings are the account's own rows, found by account and id together: another account's scan answers exactly like one that does not exist.
           const found = store.findingsOf(user.id, id);
           if (found === null) throw new ScanError('not_found', 'No such scan.');
-          if (scanRoute[2] === '/findings') return json(res, 200, { findings: found, summary: tally(found), byClass: tallyClasses(found) });
+          if (scanRoute[2] === '/findings') {
+            // Against the last scan of this domain that ran to its end, when this one is over too (a failed scan has nothing to compare).
+            const one = store.scanOf(user.id, id);
+            const before = one && (one.status === 'done' || one.status === 'stopped') ? store.previousScan(user.id, one) : null;
+            if (!before) return json(res, 200, { findings: found, summary: tally(found), byClass: tallyClasses(found), compare: null });
+            const diff = compareFindings(found, store.findingsOf(user.id, before.id) ?? []);
+            return json(res, 200, {
+              findings: found.map((f, i) => ({ ...f, change: diff.states[i] })), summary: tally(found), byClass: tallyClasses(found),
+              compare: { previousId: before.id, previousAt: before.finishedAt, partial: one.status === 'stopped', counts: diff.counts, gone: diff.gone },
+            });
+          }
           const format = new URL(req.url, 'http://x').searchParams.get('format') ?? 'md';
           if (format !== 'md' && format !== 'json') throw new ScanError('bad_request', 'The format must be md or json.');
           const one = store.scanOf(user.id, id);

@@ -550,6 +550,11 @@ export class Store {
     const r = this.db.prepare('SELECT * FROM scans WHERE id = ? AND user_id = ?').get(id, userId);
     return r ? scanRow(r) : null;
   }
+  /** The latest earlier scan of the same domain that ran to its end (status done), or null. Another account's scans are never looked at. */
+  previousScan(userId, scan) {
+    const r = this.db.prepare("SELECT * FROM scans WHERE user_id = ? AND domain = ? AND status = 'done' AND id < ? ORDER BY id DESC LIMIT 1").get(userId, scan.domain, scan.id);
+    return r ? scanRow(r) : null;
+  }
   /** The account's scans, newest first. */
   scansOf(userId, limit = 50) {
     return this.db.prepare('SELECT * FROM scans WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(userId, limit).map(scanRow);
