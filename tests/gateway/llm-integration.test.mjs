@@ -152,12 +152,14 @@ test('LlmProxyClient: a token for a further sandbox names it, the first sandbox 
   await c.issueToken(4); // the user's first sandbox: the proxy treats an absent sandboxId as the user id, as the previous release's gateway sent it
   await c.issueToken(4, 4);
   await c.issueToken(4, 1_000_007);
+  await c.issueToken(4, 900_000_001, { scan: true });
   await c.revokeSandbox(4, 1_000_007);
   await c.revoke(4);
   assert.deepEqual(seen.map((x) => [x.method, x.path, x.body]), [
     ['POST', '/admin/tokens', { userId: 4 }],
     ['POST', '/admin/tokens', { userId: 4 }],
     ['POST', '/admin/tokens', { userId: 4, sandboxId: 1_000_007 }],
+    ['POST', '/admin/tokens', { userId: 4, sandboxId: 900_000_001, scan: true }],
     ['DELETE', '/admin/tokens/4/1000007', undefined],
     ['DELETE', '/admin/tokens/4', undefined],
   ]);

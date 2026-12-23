@@ -9,6 +9,8 @@ export const POLICIES = [
   { key: 'dailyTokenQuota', group: 'Model allowances', label: 'Daily tokens per user', description: 'Input plus output tokens one user may use per UTC day. Past it, their model requests are refused until the day resets.', unit: 'tokens', min: 1_000, max: 10_000_000_000, zero: 'unlimited', applies: 'Right away, for the next request' },
   { key: 'monthlyTokenQuota', group: 'Model allowances', label: 'Monthly tokens per user', description: 'The same, per UTC month.', unit: 'tokens', min: 1_000, max: 10_000_000_000, zero: 'unlimited', applies: 'Right away, for the next request' },
   { key: 'globalDailyTokenBudget', group: 'Model allowances', label: 'Shared daily budget (all users together)', description: 'When all users together have used this many tokens in a UTC day, every request is refused until the day resets. This protects the bill.', unit: 'tokens', min: 1_000, max: 100_000_000_000, zero: 'off', applies: 'Right away, for the next request' },
+  { key: 'scanJobTokenBudget', group: 'Scans', label: 'Tokens per scan', description: 'Input plus output tokens one managed scan may use over its whole run (cached input counts). Past it the scan\'s model requests are refused and the scan stops. Scans do not use the per-user allowances above. A call already running can overshoot it by a few percent.', unit: 'tokens', min: 10_000, max: 10_000_000_000, zero: 'unlimited', applies: 'Right away, for the next request' },
+  { key: 'scanDailyTokenQuota', group: 'Scans', label: 'Daily scan tokens per user', description: 'Input plus output tokens all of one user\'s scans may use per UTC day. Past it their scans\' model requests are refused until the day resets.', unit: 'tokens', min: 10_000, max: 10_000_000_000, zero: 'unlimited', applies: 'Right away, for the next request' },
   { key: 'rateLimitPerMinute', group: 'Request limits', label: 'Requests per minute per user', description: 'How many model requests one user may start per minute.', unit: 'requests', min: 1, max: 100_000, zero: 'unlimited', applies: 'Right away, for the next request' },
   { key: 'maxConcurrent', group: 'Request limits', label: 'Requests in flight per user', description: 'How many model requests one user may have running at once.', unit: 'requests', min: 1, max: 1_000, zero: 'unlimited', applies: 'Right away, for the next request' },
   { key: 'maxOutputTokens', group: 'Request limits', label: 'Longest single reply', description: 'The most output tokens one model reply may have. It also bounds how far one call can overshoot a user\'s allowance. The workspace\'s own model setting (MODEL_MAX_OUTPUT_TOKENS) should stay at or below this.', unit: 'tokens', min: 256, max: 1_000_000, zero: 'off', applies: 'Right away, for the next request' },
@@ -21,6 +23,8 @@ export const policyOf = (key) => BY_KEY.get(key) ?? null;
 export function crossCheck(effective) {
   const { dailyTokenQuota: day, monthlyTokenQuota: month } = effective;
   if (day > 0 && month > 0 && month < day) return 'The monthly allowance must be at least the daily one (or 0 for unlimited).';
+  const { scanJobTokenBudget: job, scanDailyTokenQuota: scanDay } = effective;
+  if (job > 0 && scanDay > 0 && scanDay < job) return 'The daily scan allowance must be at least the allowance for one scan (or 0 for unlimited).';
   return null;
 }
 

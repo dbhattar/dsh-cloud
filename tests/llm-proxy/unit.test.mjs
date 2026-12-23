@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../../llm-proxy/src/config.js';
 import { UsageStore } from '../../llm-proxy/src/db.js';
+import { DatabaseSync } from 'node:sqlite';
 import { Limiter } from '../../llm-proxy/src/limits.js';
 import { POLICIES, createPolicies, crossCheck, policyOf, validate } from '../../llm-proxy/src/policy.js';
 import { windows } from '../../llm-proxy/src/quota.js';
@@ -984,5 +985,178 @@ test('proxy admin API: a bad sandbox id is refused, and the usage route takes no
     assert.notEqual((await h.adminCall('/admin/usage/5/6')).status, 200, 'usage has no sandbox level');
   } finally {
     await h.close();
+  }
+});
+
+// ---- scan budgets (S4): a scan instance's token has a budget per job and per user per day, and never touches the user's own allowance ----
+
+const SCAN_ID = 900_000_007;
+const scanToken = async (h, userId = 5, sandboxId = SCAN_ID) => (await (await h.adminCall('/admin/tokens', 'POST', { userId, sandboxId, scan: true })).json()).token;
+
+test('scan budget: one job stops at its own budget with 429, no provider call, and the owner\'s allowance is untouched', async () => {
+  const h = await harness({ env: { DAILY_TOKEN_QUOTA: '100', MONTHLY_TOKEN_QUOTA: '0', SCAN_JOB_TOKEN_BUDGET: '100', SCAN_DAILY_TOKEN_QUOTA: '0' } });
+  try {
+    const own = (await (await h.adminCall('/admin/tokens', 'POST', { userId: 5 })).json()).token;
+    const scan = await scanToken(h);
+    for (let i = 0; i < 4; i++) assert.equal((await h.chat(scan)).status, 200, `scan call ${i}`); // 120 tokens: past 100, past the user's 100 a day
+    h.up.calls.length = 0;
+    const blocked = await h.chat(scan);
+    assert.equal(blocked.status, 429);
+    assert.equal((await blocked.json()).error.code, 'budget_exhausted');
+    assert.equal(h.up.calls.length, 0, 'no provider call once the job budget is used');
+    assert.equal(h.store.scanJobUsed(SCAN_ID), 120);
+    assert.equal(h.store.used(5).day, 0, 'the scan used none of the user\'s own allowance');
+    assert.equal((await h.chat(own)).status, 200, 'the user\'s own sandbox still works, though their scan used more than their daily allowance');
+    assert.equal(h.store.used(5).day, 30);
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: the user\'s own allowance being used up does not stop a scan', async () => {
+  const h = await harness({ env: { DAILY_TOKEN_QUOTA: '50', MONTHLY_TOKEN_QUOTA: '0', SCAN_JOB_TOKEN_BUDGET: '0', SCAN_DAILY_TOKEN_QUOTA: '0' } });
+  try {
+    const own = (await (await h.adminCall('/admin/tokens', 'POST', { userId: 5 })).json()).token;
+    for (let i = 0; i < 2; i++) assert.equal((await h.chat(own)).status, 200);
+    assert.equal((await h.chat(own)).status, 429, 'the user\'s own allowance is gone');
+    const scan = await scanToken(h);
+    assert.equal((await h.chat(scan)).status, 200, 'a scan has its own budgets');
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: the daily scan allowance is per user and per UTC day, shared by all of that user\'s scans', async () => {
+  let t = Date.UTC(2026, 5, 10, 12, 0, 0);
+  const h = await harness({ env: { SCAN_JOB_TOKEN_BUDGET: '0', SCAN_DAILY_TOKEN_QUOTA: '100' }, now: () => t });
+  try {
+    const a = await scanToken(h, 5, SCAN_ID);
+    const b = await scanToken(h, 5, SCAN_ID + 1);
+    const other = await scanToken(h, 6, SCAN_ID + 2);
+    assert.equal((await h.chat(a)).status, 200);
+    assert.equal((await h.chat(b)).status, 200);
+    assert.equal((await h.chat(a)).status, 200);
+    assert.equal((await h.chat(b)).status, 200); // 120
+    const blocked = await h.chat(a);
+    assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error.message, /daily token allowance \(120 of 100\)/);
+    assert.equal((await h.chat(b)).status, 429, 'the second scan shares the allowance');
+    assert.equal((await h.chat(other)).status, 200, 'another user\'s scans are unaffected');
+    t += 13 * 3600 * 1000;
+    assert.equal((await h.chat(a)).status, 200, 'the allowance resets with the day');
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: a job\'s budget is its whole life, across UTC days', async () => {
+  let t = Date.UTC(2026, 5, 10, 23, 0, 0);
+  const h = await harness({ env: { SCAN_JOB_TOKEN_BUDGET: '60', SCAN_DAILY_TOKEN_QUOTA: '0' }, now: () => t });
+  try {
+    const a = await scanToken(h);
+    assert.equal((await h.chat(a)).status, 200);
+    assert.equal((await h.chat(a)).status, 200); // 60
+    t += 2 * 3600 * 1000;
+    assert.equal((await h.chat(a)).status, 429, 'the new day does not give a scan a new budget');
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: scan tokens still count toward the shared budget and the statistics', async () => {
+  const h = await harness({ env: { GLOBAL_DAILY_TOKEN_BUDGET: '60', SCAN_JOB_TOKEN_BUDGET: '0', SCAN_DAILY_TOKEN_QUOTA: '0' } });
+  try {
+    const own = (await (await h.adminCall('/admin/tokens', 'POST', { userId: 6 })).json()).token;
+    const scan = await scanToken(h);
+    assert.equal((await h.chat(scan)).status, 200);
+    assert.equal((await h.chat(scan)).status, 200); // 60 of 60
+    assert.equal(h.store.usedAllToday(), 60);
+    assert.equal((await h.chat(own)).status, 429, 'everyone is refused once scans used up the shared budget');
+    assert.equal((await h.chat(scan)).status, 429);
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: a scan has its own concurrency slot, so it cannot starve its owner\'s sandboxes', async () => {
+  const g = await gatedProxy({ MAX_CONCURRENT: '1', LIMIT_WAIT_SECONDS: '0', SCAN_JOB_TOKEN_BUDGET: '0', SCAN_DAILY_TOKEN_QUOTA: '0' });
+  try {
+    const scan = g.store.issueToken(1, Date.now(), SCAN_ID, { scan: true });
+    const held = g.call(scan); // the scan holds its one slot, waiting on the provider
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal((await g.call(scan)).status, 429, 'a second scan request is refused: the slot is full');
+    const own = g.call(g.token); // the user's own sandbox, same user, its own slot
+    await new Promise((r) => setTimeout(r, 100));
+    g.open();
+    assert.equal((await own).status, 200, 'the owner\'s own sandbox was not refused for the scan\'s sake');
+    assert.equal((await held).status, 200);
+  } finally {
+    await g.close();
+  }
+});
+
+test('scan budget: only the admin API can make a scan token, and it needs its own sandbox id and a real boolean', async () => {
+  const h = await harness();
+  try {
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, scan: true })).status, 400, 'a scan is never the user\'s first sandbox');
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: SCAN_ID, scan: 'yes' })).status, 400);
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: SCAN_ID, scan: 1 })).status, 400);
+    const plain = (await (await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: SCAN_ID + 1 })).json()).token;
+    assert.equal(h.store.authByToken(plain).scan, false, 'no flag, no scan budgets');
+    const scan = await scanToken(h);
+    assert.deepEqual(h.store.authByToken(scan), { userId: 5, sandboxId: SCAN_ID, scan: true });
+    assert.equal((await h.call('/admin/tokens', { token: scan })).status, 404, 'the user listener has no admin routes');
+    // Reissuing the same sandbox without the flag clears it: the flag follows the latest issue.
+    await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: SCAN_ID });
+    assert.equal(h.store.authByToken(scan), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: the audit trail names a job or daily refusal once, and the usage report shows scan use apart from the allowance', async () => {
+  const h = await harness({ env: { SCAN_JOB_TOKEN_BUDGET: '30', SCAN_DAILY_TOKEN_QUOTA: '0' } });
+  try {
+    const scan = await scanToken(h);
+    await h.chat(scan);
+    for (let i = 0; i < 3; i++) assert.equal((await h.chat(scan)).status, 429);
+    assert.equal(h.logs.filter((l) => l.includes('"event":"scan.job_budget"')).length, 1, 'repeats are throttled');
+    assert.ok(h.logs.every((l) => !l.includes(scan)), 'no token in the logs');
+    const usage = await (await h.adminCall('/admin/usage/5')).json();
+    assert.equal(usage.day.used, 0);
+    assert.equal(usage.scans.used, 30);
+    assert.equal(usage.scans.jobLimit, 30);
+  } finally {
+    await h.close();
+  }
+});
+
+test('scan budget: settings are policies, 0 needs a confirmation, and the daily scan allowance may not be below one job', () => {
+  for (const k of ['scanJobTokenBudget', 'scanDailyTokenQuota']) {
+    const p = policyOf(k);
+    assert.ok(p && p.zero === 'unlimited', k);
+    assert.equal(validate(p, 0).error, 'confirm_zero');
+  }
+  assert.match(crossCheck({ dailyTokenQuota: 0, monthlyTokenQuota: 0, scanJobTokenBudget: 3_000_000, scanDailyTokenQuota: 1_000_000 }), /daily scan allowance/);
+  assert.equal(crossCheck({ dailyTokenQuota: 0, monthlyTokenQuota: 0, scanJobTokenBudget: 3_000_000, scanDailyTokenQuota: 0 }), null);
+});
+
+test('store: a database made before scan budgets gains the columns, keeps its tokens and usage, and old tokens are not scans', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'llm-old-'));
+  try {
+    const file = join(dir, 'old.db');
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE tokens (user_id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, revoked_at INTEGER);
+      CREATE TABLE sandbox_tokens (sandbox_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, revoked_at INTEGER);
+      CREATE TABLE usage (user_id INTEGER NOT NULL, day TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, requests INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day));
+      INSERT INTO usage VALUES (1, '${windows(Date.now()).day}', 40, 10, 2);`);
+    old.close();
+    const s = new UsageStore(file);
+    assert.equal(s.used(1).day, 50, 'earlier usage still counts for the user');
+    const t = s.issueToken(1, Date.now(), 1_000_001);
+    assert.equal(s.authByToken(t).scan, false);
+    new UsageStore(file); // opening it again changes nothing
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

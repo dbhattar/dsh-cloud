@@ -35,6 +35,10 @@ export function loadConfig(env = process.env) {
     monthlyTokenQuota: int('MONTHLY_TOKEN_QUOTA', 5_000_000),
     // Token cap for ALL users together per UTC day; when it is used up every request gets 429. 0 disables it.
     globalDailyTokenBudget: int('GLOBAL_DAILY_TOKEN_BUDGET', 0),
+    // Managed scans (a scan instance's token) have budgets of their own and do not use the user's allowance above: one job's total over
+    // its whole life, and all of one user's scans per UTC day. Both still count toward the shared budget. 0 disables the cap.
+    scanJobTokenBudget: int('SCAN_JOB_TOKEN_BUDGET', 3_000_000),
+    scanDailyTokenQuota: int('SCAN_DAILY_TOKEN_QUOTA', 6_000_000),
     rateLimitPerMinute: int('RATE_LIMIT_PER_MINUTE', 60),
     maxConcurrent: int('MAX_CONCURRENT', 4),
     // How long a request waits for a free slot (in-flight cap, or a per-minute window that reopens soon) before it is refused with 429.

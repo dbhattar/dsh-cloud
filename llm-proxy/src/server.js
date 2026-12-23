@@ -3,7 +3,7 @@ import http from 'node:http';
 import { Limiter } from './limits.js';
 import { createPolicies, policyOf } from './policy.js';
 import { ActivityTracker } from './activity.js';
-import { usageReport, windows } from './quota.js';
+import { scanReport, usageReport, windows } from './quota.js';
 import { SseUsageScanner, usageOf } from './usage-parse.js';
 
 const digest = (s) => createHash('sha256').update(s).digest();
@@ -86,8 +86,12 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       // A sandbox of this user other than the first (whose id is the user's): its token is separate, so issuing it revokes no other.
       const sandboxId = body.sandboxId === undefined ? id : userId(String(body.sandboxId));
       if (sandboxId === null) return fail(res, 400, 'invalid_request', 'sandboxId must be a positive integer.');
-      audit('token.issue', { userId: id, ...(sandboxId !== id ? { sandboxId } : {}) });
-      return sendJson(res, 200, { token: store.issueToken(id, now(), sandboxId) });
+      // `scan: true` marks a managed scan's instance: its calls use the scan budgets, not the user's allowance. Only a real true counts.
+      const scan = body.scan === true;
+      if (body.scan !== undefined && typeof body.scan !== 'boolean') return fail(res, 400, 'invalid_request', 'scan must be true or false.');
+      if (scan && sandboxId === id) return fail(res, 400, 'invalid_request', 'A scan needs its own sandboxId.');
+      audit('token.issue', { userId: id, ...(sandboxId !== id ? { sandboxId } : {}), ...(scan ? { scan: true } : {}) });
+      return sendJson(res, 200, { token: store.issueToken(id, now(), sandboxId, { scan }) });
     }
     if (path === '/admin/activity' && req.method === 'GET') {
       // Users with a model request in flight or finished in the last 15 minutes (the gateway applies its own window).
@@ -137,7 +141,7 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       if (m[2] === undefined) return sendJson(res, 200, store.allUsed(now()).map((u) => usageReport(u.userId, u, cfg, now())));
       const id = userId(m[2]);
       if (id === null) return fail(res, 400, 'invalid_request', 'userId must be a positive integer.');
-      return sendJson(res, 200, { ...usageReport(id, store.used(id, now()), cfg, now()), global: globalReport() });
+      return sendJson(res, 200, { ...usageReport(id, store.used(id, now()), cfg, now()), scans: scanReport(store.scanUsedToday(id, now()), cfg, now()), global: globalReport() });
     }
     return fail(res, 404, 'not_found', 'Not found.');
   }
@@ -163,9 +167,10 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
     return gone && lease.ok ? { ok: false, reason: 'gone', retryAfter: 1 } : lease;
   }
 
-  async function chat(req, res, userId) {
+  async function chat(req, res, userId, scanId = null) {
     const started = now();
-    const lease = await acquireSlot(req, res, userId);
+    // A scan has its own rate and concurrency slots, so it cannot starve its owner's own sandboxes of theirs.
+    const lease = await acquireSlot(req, res, scanId === null ? userId : `scan:${scanId}`);
     if (!lease.ok) {
       if (lease.reason === 'gone') return; // the client left while waiting
       const msg = lease.reason === 'rate' ? 'Too many requests. Slow down.' : 'Too many requests in flight.';
@@ -201,12 +206,28 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
         const resetsAt = windows(now()).dayResetsAt;
         return fail(res, 429, 'budget_exhausted', `The service's daily model budget is used up for everyone. It resets at ${new Date(resetsAt).toISOString()}.`, { 'retry-after': String(Math.max(1, Math.ceil((resetsAt - now()) / 1000))) });
       }
-      const report = usageReport(userId, store.used(userId, now()), cfg, now());
-      if (report.exhausted) {
-        status = 429;
-        audit('quota.hit', { userId, window: report.blockedBy, used: report[report.blockedBy].used, limit: report[report.blockedBy].limit }, { throttle: true });
-        const resetsAt = Date.parse(report[report.blockedBy].resetsAt);
-        return fail(res, 429, 'quota_exceeded', quotaMessage(report), { 'retry-after': String(Math.max(1, Math.ceil((resetsAt - now()) / 1000))) });
+      if (scanId !== null) {
+        // A scan instance: its job budget and its owner's daily scan allowance, never the owner's own allowance.
+        const retry = () => ({ 'retry-after': String(Math.max(1, Math.ceil((windows(now()).dayResetsAt - now()) / 1000))) });
+        if (cfg.scanJobTokenBudget > 0 && store.scanJobUsed(scanId) >= cfg.scanJobTokenBudget) {
+          status = 429;
+          audit('scan.job_budget', { userId, sandboxId: scanId, budget: cfg.scanJobTokenBudget }, { throttle: true });
+          return fail(res, 429, 'budget_exhausted', 'This scan has used its token budget.', { 'retry-after': '86400' });
+        }
+        const sr = scanReport(store.scanUsedToday(userId, now()), cfg, now());
+        if (sr.exhausted) {
+          status = 429;
+          audit('scan.quota', { userId, used: sr.used, limit: sr.limit }, { throttle: true });
+          return fail(res, 429, 'budget_exhausted', `Your scans have used their daily token allowance (${sr.used} of ${sr.limit}). It resets at ${sr.resetsAt}.`, retry());
+        }
+      } else {
+        const report = usageReport(userId, store.used(userId, now()), cfg, now());
+        if (report.exhausted) {
+          status = 429;
+          audit('quota.hit', { userId, window: report.blockedBy, used: report[report.blockedBy].used, limit: report[report.blockedBy].limit }, { throttle: true });
+          const resetsAt = Date.parse(report[report.blockedBy].resetsAt);
+          return fail(res, 429, 'quota_exceeded', quotaMessage(report), { 'retry-after': String(Math.max(1, Math.ceil((resetsAt - now()) / 1000))) });
+        }
       }
 
       // One call must not overshoot the quota by much: cap output, and make streams report usage.
@@ -290,11 +311,12 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
     } finally {
       lease.release();
       activity.end(userId, now());
-      if (usage) store.record(userId, usage, now());
+      if (usage) store.record(userId, usage, now(), scanId);
       log(
         JSON.stringify({
           ev: 'llm',
           user: userId,
+          ...(scanId !== null ? { scan: scanId } : {}),
           model,
           status,
           input: usage?.input ?? 0,
@@ -319,12 +341,13 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       if (path === '/healthz') return sendJson(res, 200, { ok: true });
       if (path !== '/v1/chat/completions' && path !== '/v1/models') return fail(res, 404, 'not_found', 'Not found.');
 
-      const userId = store.userByToken(bearer(req));
+      const who = store.authByToken(bearer(req));
+      const userId = who?.userId ?? null;
       if (userId === null) return fail(res, 401, 'invalid_api_key', 'Invalid or revoked API token.');
       if (path === '/v1/models' && req.method === 'GET') {
         return sendJson(res, 200, { object: 'list', data: cfg.allowedModels.map((id) => ({ id, object: 'model', owned_by: 'dsh-cloud' })) });
       }
-      if (path === '/v1/chat/completions' && req.method === 'POST') return await chat(req, res, userId);
+      if (path === '/v1/chat/completions' && req.method === 'POST') return await chat(req, res, userId, who.scan ? who.sandboxId : null);
       return fail(res, 405, 'method_not_allowed', 'Method not allowed.', { allow: path === '/v1/models' ? 'GET' : 'POST' });
     } catch (e) {
       log(JSON.stringify({ ev: 'error', error: e?.message ?? String(e) }));

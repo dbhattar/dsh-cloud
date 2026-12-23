@@ -29,3 +29,9 @@ export function usageReport(userId, used, cfg, now) {
     blockedBy: monthOver ? 'month' : dayOver ? 'day' : null,
   };
 }
+
+/** The scan budgets of a user: what their scans used today against the daily scan allowance. */
+export function scanReport(usedToday, cfg, now) {
+  const limit = cfg.scanDailyTokenQuota > 0 ? cfg.scanDailyTokenQuota : null;
+  return { used: usedToday, limit, exhausted: limit !== null && usedToday >= limit, resetsAt: new Date(windows(now).dayResetsAt).toISOString(), jobLimit: cfg.scanJobTokenBudget > 0 ? cfg.scanJobTokenBudget : null };
+}

@@ -221,6 +221,8 @@ services:
       MAX_CONCURRENT: ${MAX_CONCURRENT:-4}
       LIMIT_WAIT_SECONDS: ${LIMIT_WAIT_SECONDS:-30}
       GLOBAL_DAILY_TOKEN_BUDGET: ${GLOBAL_DAILY_TOKEN_BUDGET:-5000000} # all users together per UTC day; 0 = unlimited
+      SCAN_JOB_TOKEN_BUDGET: ${SCAN_JOB_TOKEN_BUDGET:-3000000} # one managed scan, whole run; 0 = unlimited
+      SCAN_DAILY_TOKEN_QUOTA: ${SCAN_DAILY_TOKEN_QUOTA:-6000000} # one user's scans together per UTC day; 0 = unlimited
       ADMIN_SOCKET: /run/llm-admin/admin.sock
     volumes:
       - llm-proxy-data:/data
