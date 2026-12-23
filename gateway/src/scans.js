@@ -4,7 +4,7 @@
 // caller passes in. S1 ships no real backend (the throwaway ARTEX instance is slice S2), so in production nothing constructs a ScanManager and the
 // API answers 404; tests pass a fake. The backend contract, all async, one scan id each:
 //
-//   begin({ scanId, userId, host, profile, task })  create the instance and the task; resolves when the scan is running (throws if it cannot)
+//   begin({ scanId, userId, host, profile, depth, task })  create the instance and the task; resolves when the scan is running (throws if it cannot)
 //   poll(scanId)                                    -> 'running' | 'finished' | 'failed' | 'unknown' ('unknown': no such instance any more)
 //   collect(scanId)                                 -> { counts: { critical, high, medium, low }, findings: [...] } (findings are untrusted: scan-findings.js reduces them before anything is stored)
 //   usage(scanId)                                   optional: -> { used, budget, exhausted } of the scan's model budget; when exhausted the scan is ended (reason `budget`), because ARTEX keeps running after the proxy refuses it
@@ -16,7 +16,7 @@
 // partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, budget, start_failed, backend_failed, collect_failed, lost.
 import { SCAN_ACTIVE, ScanError } from './db.js';
 import { sanitiseFindings } from './scan-findings.js';
-import { focusSentence, optionSentences, parseChoices } from './scan-options.js';
+import { depthOf, focusSentence, optionSentences, parseChoices } from './scan-options.js';
 
 /** What the person can ask for. `auth_access` needs test credentials, which come with a later slice. */
 export const SCAN_PROFILES = Object.freeze({
@@ -243,7 +243,9 @@ export class ScanManager {
   }
 
   #end(id, from, status, patch) {
-    const done = this.store.moveScan(id, from, status, { ...patch, finishedAt: this.now() });
+    // Keep how much of its budget the scan had used (as of the last tick) so the page can still say so once it is over.
+    const used = this.budget.get(id);
+    const done = this.store.moveScan(id, from, status, { ...patch, finishedAt: this.now(), ...(used === undefined ? {} : { workUsed: used }) });
     this.budget.delete(id);
     if (done) {
       this.audit.record('scan.finished', { userId: done.userId, scanId: id, status, reason: done.reason });
@@ -265,7 +267,7 @@ export class ScanManager {
 
   async #begin(scan) {
     try {
-      await this.backend.begin({ scanId: scan.id, userId: scan.userId, host: scan.domain, profile: scan.profile, task: buildTask(scan.domain, scan.profile, scan.timeoutSeconds, scan.options) });
+      await this.backend.begin({ scanId: scan.id, userId: scan.userId, host: scan.domain, profile: scan.profile, depth: depthOf(scan.options), task: buildTask(scan.domain, scan.profile, scan.timeoutSeconds, scan.options) });
       // A cancel while the instance was being made moved the scan on: do not resurrect it, and do not leave the instance behind.
       if (this.store.moveScan(scan.id, ['starting'], 'running', { startedAt: this.now() })) this.audit.record('scan.started', { userId: scan.userId, scanId: scan.id });
       else await this.backend.remove(scan.id).catch(() => {});

@@ -42,7 +42,7 @@ async function world({ readyAfter = 0, task = undefined } = {}) {
     async listScans() { return [...instances.keys()].map((userId) => ({ userId, running: true, kind: 'artex' })); },
   };
   const llmCalls = [];
-  const llm = { issueToken: async (u, s, o) => { llmCalls.push(['issue', u, s, o?.scan === true]); return 'dshu_faketoken'; }, scanUsage: async (s) => { llmCalls.push(['usage', s]); return { used: 5, budget: 10, exhausted: false }; }, revokeSandbox: async (u, s) => { llmCalls.push(['revoke', u, s]); if (llm.failRevoke) throw new Error('proxy down'); }, failRevoke: false };
+  const llm = { issueToken: async (u, s, o) => { llmCalls.push(['issue', u, s, o?.scan === true, o?.depth]); return 'dshu_faketoken'; }, scanUsage: async (s) => { llmCalls.push(['usage', s]); return { used: 5, budget: 10, exhausted: false }; }, revokeSandbox: async (u, s) => { llmCalls.push(['revoke', u, s]); if (llm.failRevoke) throw new Error('proxy down'); }, failRevoke: false };
   const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
   const logs = [];
   const backend = new ArtexScanBackend({ runner, llm, cfg, log: (m) => logs.push(m), ownerOf: (scanId) => (scanId === 404 ? undefined : 7), address: () => ({ host: '127.0.0.1', port: srv.address().port }), readyTimeoutMs: 1000, readyEveryMs: 1, sleep: () => new Promise((r) => setImmediate(r)) });
@@ -57,7 +57,7 @@ test('begin: a model token for this instance, an ARTEX sandbox with the one host
     await w.backend.begin(JOB);
     const id = scanSandboxId(5);
     assert.ok(id >= SCAN_ID_BASE);
-    assert.deepEqual(w.llmCalls, [['issue', 7, id, true]], "the token is issued to the account for this instance's id, marked as a scan's (its own budgets)");
+    assert.deepEqual(w.llmCalls, [['issue', 7, id, true, 'standard']], "the token is issued to the account for this instance's id, marked as a scan's (its own budgets)");
     const create = w.runnerCalls.find(([c]) => c === 'create');
     assert.deepEqual(create.slice(1, 3), [id, 'dshu_faketoken']);
     assert.match(create[3], /^[0-9a-f]{16}$/, 'a derived volume key');
@@ -196,4 +196,12 @@ test('usage: asks the llm-proxy about this scan\'s instance id, and refuses with
     w.backend.llm = null;
     assert.throws(() => w.backend.usage(12), /not configured/);
   } finally { w.close(); }
+});
+
+test('begin passes the scan\'s depth to the token, and defaults to standard', async () => {
+  const w = await world({ readyAfter: 1 });
+  try {
+    await w.backend.begin({ ...JOB, depth: 'quick' });
+    assert.deepEqual(w.llmCalls[0], ['issue', 7, scanSandboxId(5), true, 'quick']);
+  } finally { await w.close(); }
 });

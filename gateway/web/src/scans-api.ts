@@ -9,7 +9,7 @@ export interface ScanView {
   minSeconds: number; maxSeconds: number; defaultSeconds: number; perDay: number;
   left: number;
   canNotify: boolean;
-  presets: { id: string; label: string; description: string; seconds: number; default: boolean }[];
+  presets: { id: string; label: string; description: string; seconds: number; work: string; default: boolean }[];
   focusAreas: { id: string; label: string; description: string; available: boolean }[];
   maxStartPaths: number; maxSkipPaths: number;
   domains: { id: number; domain: string }[];

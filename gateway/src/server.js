@@ -123,7 +123,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
 
   const SCAN_STATUS = { not_found: 404, bad_request: 400, invalid: 400, not_verified: 409, busy: 409, daily_limit: 429, queue_full: 503, rate_limited: 429 };
   /** What the browser is shown of a scan: no ids of other accounts' rows, no backend detail. */
-  const scanItem = (x) => ({ id: x.id, domain: x.domain, profile: x.profile, profileLabel: SCAN_PROFILES[x.profile]?.label ?? x.profile, status: x.status, reason: x.reason, timeoutSeconds: x.timeoutSeconds, counts: x.counts, createdAt: x.createdAt, startedAt: x.startedAt, finishedAt: x.finishedAt, options: x.options, notify: x.notify, budgetUsed: scans.budgetUsed(x.id) });
+  const scanItem = (x) => ({ id: x.id, domain: x.domain, profile: x.profile, profileLabel: SCAN_PROFILES[x.profile]?.label ?? x.profile, status: x.status, reason: x.reason, timeoutSeconds: x.timeoutSeconds, counts: x.counts, createdAt: x.createdAt, startedAt: x.startedAt, finishedAt: x.finishedAt, options: x.options, notify: x.notify, budgetUsed: scans.budgetUsed(x.id) ?? x.workUsed });
   const scanView = (user) => ({
     profiles: Object.entries(SCAN_PROFILES).map(([id, p]) => ({ id, label: p.label, description: p.description })),
     minSeconds: 300,
@@ -131,7 +131,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
     defaultSeconds: scans.defaultSeconds,
     perDay: scans.limits.perDay,
     left: Math.max(0, scans.limits.perDay - store.scansCreatedSince(user.id, Date.now() - 86_400_000)),
-    presets: Object.entries(SCAN_PRESETS).map(([id, p]) => ({ id, label: p.label, description: p.description, seconds: Math.min(p.seconds, scans.limits.maxSeconds), default: id === DEFAULT_PRESET })),
+    presets: Object.entries(SCAN_PRESETS).map(([id, p]) => ({ id, label: p.label, description: p.description, seconds: Math.min(p.seconds, scans.limits.maxSeconds), work: p.work, default: id === DEFAULT_PRESET })),
     focusAreas: Object.entries(FOCUS_AREAS).map(([id, f]) => ({ id, label: f.label, description: f.description, available: f.available })),
     canNotify: mailer.enabled, // whether an email when a scan ends can really be sent on this deployment
     maxStartPaths: MAX_START_PATHS,

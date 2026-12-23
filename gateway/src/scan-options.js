@@ -5,11 +5,14 @@ import { ScanError } from './db.js';
 
 /** Depth presets: the time and the coverage profile. The time can still be set by hand (`timeoutSeconds`), within the deployment's limits. */
 export const SCAN_PRESETS = Object.freeze({
-  quick: Object.freeze({ label: 'Quick', description: 'A surface check: what is exposed from the outside.', seconds: 600, profile: 'recon_surface' }),
-  standard: Object.freeze({ label: 'Standard', description: 'Pages, forms and API endpoints, tested in reasonable depth.', seconds: 1800, profile: 'web_api' }),
-  deep: Object.freeze({ label: 'Deep', description: 'The same, with the most time to follow what it finds.', seconds: 3600, profile: 'web_api' }),
+  quick: Object.freeze({ label: 'Quick', description: 'A surface check: what is exposed from the outside.', seconds: 600, profile: 'recon_surface', work: 'Light' }),
+  standard: Object.freeze({ label: 'Standard', description: 'Pages, forms and API endpoints, tested in reasonable depth.', seconds: 1800, profile: 'web_api', work: 'Standard' }),
+  deep: Object.freeze({ label: 'Deep', description: 'The same, with the most time to follow what it finds.', seconds: 3600, profile: 'web_api', work: 'Extended' }),
 });
 export const DEFAULT_PRESET = 'standard';
+
+/** Which per-scan token budget a scan gets (the proxy has one per depth): its preset, or 'standard' for a scan made with the older request shape. */
+export const depthOf = (options) => (options && typeof options.preset === 'string' && Object.hasOwn(SCAN_PRESETS, options.preset) ? options.preset : 'standard');
 
 /** The areas to look at. The sentence is the gateway's own; `available: false` ones need something that does not exist yet (a test account). */
 export const FOCUS_AREAS = Object.freeze({

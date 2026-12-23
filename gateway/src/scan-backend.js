@@ -133,10 +133,10 @@ export class ArtexScanBackend {
     return list[0] ?? null;
   }
 
-  async begin({ scanId, userId, host, task }) {
+  async begin({ scanId, userId, host, task, depth = 'standard' }) {
     const id = scanSandboxId(scanId);
     if (!this.llm) throw new Error('the llm-proxy is not configured: a scan has no model');
-    const token = await this.llm.issueToken(userId, id, { scan: true });
+    const token = await this.llm.issueToken(userId, id, { scan: true, depth });
     await this.runner.create(id, token, this.volumeKey(id), 'artex', [host]);
     await this.runner.start(id);
     await this.#waitReady(id);
