@@ -1,5 +1,7 @@
 # Research: ARTEX as a sandbox kind
 
+See also [design-scan-service.md](design-scan-service.md): the proposal to stop exposing ARTEX to users and run it as a managed scan service.
+
 Written 2026-12-12; spike results added 2026-12-13. The first sections are **read in source** (nothing was run); the section "Spike results" is **measured**, in the Lima VM (aarch64, 4 CPUs, 6 GB, Docker 29.10, gVisor `runsc`), with a throwaway PostgreSQL, a throwaway ARTEX panel and a throwaway target container, all removed afterwards. Source: a shallow clone of <https://github.com/BaaRai/ARTEX> at commit `ad8d12f` (2026-12-12), read in a throwaway directory outside this repository: `README.md`, `INSTALL.md`, `SECURITY.md`, `docker-compose.yml`, `.env.example`, `LICENSE`, and the titles and openings of `docs/`. Every claim below is "read in source" unless it says otherwise. This is the first row of the spike in [plan-sandbox-kinds-questions.md](plan-sandbox-kinds-questions.md) (section 3), and it changes the answers to several of that document's questions.
 
 ## What ARTEX is
