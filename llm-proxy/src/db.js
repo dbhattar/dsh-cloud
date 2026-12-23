@@ -29,7 +29,8 @@ export class UsageStore {
         user_id INTEGER NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
         created_at INTEGER NOT NULL,
-        revoked_at INTEGER
+        revoked_at INTEGER,
+        scan INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS sandbox_tokens_user ON sandbox_tokens (user_id);
       CREATE TABLE IF NOT EXISTS usage (
@@ -40,12 +41,21 @@ export class UsageStore {
         requests INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (user_id, day)
       );
+      CREATE TABLE IF NOT EXISTS scan_jobs (
+        sandbox_id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        tokens INTEGER NOT NULL DEFAULT 0
+      );
       CREATE TABLE IF NOT EXISTS policy (
         key TEXT PRIMARY KEY,
         value INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
     `);
+    // Databases made before scan budgets: add the columns in place. `usage.scan_tokens` is the part of a day's tokens that scans used.
+    for (const [table, col] of [['sandbox_tokens', 'scan INTEGER NOT NULL DEFAULT 0'], ['usage', 'scan_tokens INTEGER NOT NULL DEFAULT 0']]) {
+      if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col.split(' ')[0])) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`);
+    }
   }
 
   /** Admin overrides of the settings in policy.js: [{ key, value, updatedAt }]. */
@@ -63,8 +73,10 @@ export class UsageStore {
    * Issue a fresh token for a sandbox of the user, invalidating that sandbox's previous one (and no other). `sandboxId` defaults to
    * the user id: the user's first sandbox. The plaintext is returned once.
    */
-  issueToken(userId, now = Date.now(), sandboxId = userId) {
+  issueToken(userId, now = Date.now(), sandboxId = userId, { scan = false } = {}) {
     const token = `dshu_${randomBytes(32).toString('base64url')}`;
+    // A scan token is always a sandbox_tokens row: the `tokens` row is the user's own first sandbox and is never a scan.
+    if (scan && sandboxId === userId) throw new Error('a scan token needs its own sandbox id');
     if (sandboxId === userId) {
       this.db
         .prepare(
@@ -76,10 +88,10 @@ export class UsageStore {
     }
     this.db
       .prepare(
-        `INSERT INTO sandbox_tokens (sandbox_id, user_id, token_hash, created_at, revoked_at) VALUES (?, ?, ?, ?, NULL)
-         ON CONFLICT(sandbox_id) DO UPDATE SET user_id = excluded.user_id, token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL`,
+        `INSERT INTO sandbox_tokens (sandbox_id, user_id, token_hash, created_at, revoked_at, scan) VALUES (?, ?, ?, ?, NULL, ?)
+         ON CONFLICT(sandbox_id) DO UPDATE SET user_id = excluded.user_id, token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL, scan = excluded.scan`,
       )
-      .run(sandboxId, userId, hash(token), now);
+      .run(sandboxId, userId, hash(token), now, scan ? 1 : 0);
     return token;
   }
   /** Cut off every sandbox of the user (suspension). */
@@ -92,33 +104,56 @@ export class UsageStore {
     if (sandboxId === userId) this.db.prepare('UPDATE tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, userId);
     else this.db.prepare('UPDATE sandbox_tokens SET revoked_at = ? WHERE sandbox_id = ? AND user_id = ? AND revoked_at IS NULL').run(now, sandboxId, userId);
   }
-  /** The user a token belongs to (metering and quotas are per user), or null for an unknown or revoked token. */
-  userByToken(token) {
+  /** Who a token is: { userId, sandboxId, scan } (scan: a throwaway scan instance, with its own budgets), or null for an unknown or revoked token. */
+  authByToken(token) {
     if (!token) return null;
     const h = hash(token);
-    const row =
-      this.db.prepare('SELECT user_id FROM tokens WHERE token_hash = ? AND revoked_at IS NULL').get(h) ??
-      this.db.prepare('SELECT user_id FROM sandbox_tokens WHERE token_hash = ? AND revoked_at IS NULL').get(h);
-    return row ? Number(row.user_id) : null;
+    const first = this.db.prepare('SELECT user_id FROM tokens WHERE token_hash = ? AND revoked_at IS NULL').get(h);
+    if (first) return { userId: Number(first.user_id), sandboxId: Number(first.user_id), scan: false };
+    const row = this.db.prepare('SELECT user_id, sandbox_id, scan FROM sandbox_tokens WHERE token_hash = ? AND revoked_at IS NULL').get(h);
+    return row ? { userId: Number(row.user_id), sandboxId: Number(row.sandbox_id), scan: Number(row.scan) === 1 } : null;
+  }
+  /** The user a token belongs to (metering and quotas are per user), or null for an unknown or revoked token. */
+  userByToken(token) {
+    return this.authByToken(token)?.userId ?? null;
   }
 
-  record(userId, { input = 0, output = 0 }, now = Date.now()) {
+  /**
+   * Count one call. A call made by a scan instance (`scanSandboxId`) is counted in the day's total (so the shared budget and the
+   * statistics still see it) and in `scan_tokens` and the job's own row, and is taken out of the user's own allowance by `used()`.
+   */
+  record(userId, { input = 0, output = 0 }, now = Date.now(), scanSandboxId = null) {
+    const scan = scanSandboxId === null ? 0 : input + output;
     this.db
       .prepare(
-        `INSERT INTO usage (user_id, day, input_tokens, output_tokens, requests) VALUES (?, ?, ?, ?, 1)
+        `INSERT INTO usage (user_id, day, input_tokens, output_tokens, requests, scan_tokens) VALUES (?, ?, ?, ?, 1, ?)
          ON CONFLICT(user_id, day) DO UPDATE SET input_tokens = input_tokens + excluded.input_tokens,
-           output_tokens = output_tokens + excluded.output_tokens, requests = requests + 1`,
+           output_tokens = output_tokens + excluded.output_tokens, requests = requests + 1, scan_tokens = scan_tokens + excluded.scan_tokens`,
       )
-      .run(userId, windows(now).day, input, output);
+      .run(userId, windows(now).day, input, output, scan);
+    if (scanSandboxId !== null) {
+      this.db
+        .prepare('INSERT INTO scan_jobs (sandbox_id, user_id, tokens) VALUES (?, ?, ?) ON CONFLICT(sandbox_id) DO UPDATE SET tokens = tokens + excluded.tokens')
+        .run(scanSandboxId, userId, scan);
+    }
   }
 
-  /** Tokens (input + output) used by one user today and this month (UTC). */
+  /** Tokens one scan job has used so far, over its whole life. */
+  scanJobUsed(sandboxId) {
+    return Number(this.db.prepare('SELECT COALESCE(SUM(tokens), 0) AS n FROM scan_jobs WHERE sandbox_id = ?').get(sandboxId).n);
+  }
+  /** Tokens the user's scans used today (UTC). */
+  scanUsedToday(userId, now = Date.now()) {
+    return Number(this.db.prepare('SELECT COALESCE(SUM(scan_tokens), 0) AS n FROM usage WHERE user_id = ? AND day = ?').get(userId, windows(now).day).n);
+  }
+
+  /** Tokens (input + output) used by one user today and this month (UTC), not counting what their scans used (those have their own budgets). */
   used(userId, now = Date.now()) {
     const w = windows(now);
     const sum = (where, arg) =>
       Number(
         this.db
-          .prepare(`SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS n FROM usage WHERE user_id = ? AND ${where}`)
+          .prepare(`SELECT COALESCE(SUM(input_tokens + output_tokens - scan_tokens), 0) AS n FROM usage WHERE user_id = ? AND ${where}`)
           .get(userId, arg).n,
       );
     return { day: sum('day = ?', w.day), month: sum('day LIKE ?', `${w.month}-%`) };

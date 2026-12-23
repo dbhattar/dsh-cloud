@@ -20,7 +20,7 @@ Add `tests/phaseN/` for each new phase and list it in `run.sh`.
 | --- | --- |
 | `gateway/` | password hashing, rate limiter, session store, config, startup stages, proxy token lifecycle through a fake runner, `/gw/api/usage` |
 | `runner/` | container spec (volumes, limits, dropped caps, no real key), runner API auth, input validation, callers cannot set binds/caps/image, only the narrow routes exist |
-| `llm-proxy/` | token store, quota windows (day/month rollover), rate/concurrency limits, usage parsing (JSON/SSE), passthrough and key swap, streaming, estimates, guards, admin API, log hygiene |
+| `llm-proxy/` | token store, quota windows (day/month rollover), rate/concurrency limits, usage parsing (JSON/SSE), passthrough and key swap, streaming, estimates, guards, admin API, log hygiene, scan budgets (per job, per user per day, apart from the user's allowance, own slots, upgrade of an older database) |
 | `phase1/` | token auth, cookie flags, WebSocket upgrade through the TLS proxy |
 | `phase2/` | signup/login/logout, unauthenticated refusal, CSRF origin check, per-user container + volume isolation, resource limits, sandbox cookie never reaches the browser, WS proxy auth, stop/resume persistence, idle-stop (active sockets exempt) |
 
