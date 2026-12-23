@@ -37,6 +37,9 @@ export function loadConfig(env = process.env) {
     globalDailyTokenBudget: int('GLOBAL_DAILY_TOKEN_BUDGET', 0),
     rateLimitPerMinute: int('RATE_LIMIT_PER_MINUTE', 60),
     maxConcurrent: int('MAX_CONCURRENT', 4),
+    // How long a request waits for a free slot (in-flight cap, or a per-minute window that reopens soon) before it is refused with 429.
+    // Clients such as ARTEX retry a few times a second apart and then give up, so refusing at once fails long multi-agent runs. 0 refuses at once.
+    limitWaitSeconds: int('LIMIT_WAIT_SECONDS', 30),
     maxOutputTokens: int('MAX_OUTPUT_TOKENS', 16_384),
     maxBodyBytes: int('MAX_BODY_BYTES', 8 * 1024 * 1024),
     upstreamTimeoutSeconds: int('UPSTREAM_TIMEOUT_SECONDS', 600),

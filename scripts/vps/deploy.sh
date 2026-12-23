@@ -8,8 +8,9 @@
 #   ssh dsh@server rollback                 put the previous release back
 #   ssh dsh@server status                   which release runs, the previous one, service health, the last log lines
 #   ssh dsh@server artex-image < artex.env  put the ARTEX sandbox image (one line, ARTEX_SANDBOX_IMAGE=<prefix>-sandbox-artex@sha256:...) in place
+#   ssh dsh@server restart SERVICE          recreate ONE service so it reads the current .env again: gateway, sandbox-runner, llm-proxy, egress-proxy or proxy (Caddy)
 # Called by hand on the server, in the checkout:
-#   scripts/vps/deploy.sh deploy < images.env | rollback | status | artex-image < artex.env | --help
+#   scripts/vps/deploy.sh deploy < images.env | rollback | status | artex-image < artex.env | restart SERVICE | --help
 #
 # What `deploy` does, in order, and what it refuses:
 #   0. brings the checkout up to date first: git fetch origin main and a fast-forward only (refused with nothing changed when the checkout has local changes,
@@ -33,6 +34,12 @@
 # ARTEX_SANDBOX_IMAGE into .env (the other lines are kept, mode 600), recreates ONLY the runner so it starts new ARTEX sandboxes from that image (running
 # sandboxes are separate containers and are not touched), waits for health, and on failure puts the previous value back (exit 4). The image is about
 # 9 GB, so this verb wants DEPLOY_ARTEX_MIN_FREE_MB (default 12288) free before it pulls.
+# `restart SERVICE` is for a setting that lives in .env or in the compose file and that a running container never re-reads (a limit, a model name, a
+# timeout): it takes the lock, runs the same checks as a deploy, and runs `docker compose up -d --no-build --no-deps --force-recreate SERVICE` for that one
+# service. No image is pulled, no image line and no other line of .env is changed, no other service is touched, and no sandbox is stopped (sandboxes are
+# separate containers, not compose services). The service name must be one of the five exact words above: anything else, and any extra word, is refused
+# before anything runs. It then waits for the service to be healthy and for the gateway to answer over HTTPS (exit 4 when it does not; there is nothing to
+# roll back, because nothing in .env changed). Restarting `gateway` ends open sessions for a few seconds; `proxy` drops open connections.
 # It never prints .env, never reads it with the shell (single keys are picked out with grep), and never builds an image.
 #
 # Exit codes: 0 deployed, 2 bad call or bad input, 3 refused before anything changed, 4 failed and rolled back, 5 failed and could not roll back.
@@ -57,12 +64,15 @@ note() { printf '    %s\n' "$*"; }
 die() { code="$1"; shift; printf 'deploy: %s\n' "$*" >&2; exit "$code"; }
 
 # The verb: what the SSH client asked for (the forced command ignores the rest), or the first argument when run by hand. Exact words only.
-verb="${SSH_ORIGINAL_COMMAND:-${1:-}}"
+verb="${SSH_ORIGINAL_COMMAND:-${1:-}${2:+ $2}}"
 case "$verb" in
   deploy|rollback|status|artex-image) ;;
+  # The service is one of the compose services this script manages, spelled out: no pattern, so nothing else can get through.
+  "restart gateway"|"restart sandbox-runner"|"restart llm-proxy"|"restart egress-proxy"|"restart proxy") RESTART_SERVICE="${verb#restart }"; verb=restart ;;
+  restart|restart\ *) die 2 "restart needs one service: gateway, sandbox-runner, llm-proxy, egress-proxy or proxy" ;;
   -h|--help|help) usage; exit 0 ;;
   '') usage >&2; exit 2 ;;
-  *) die 2 "unknown command (allowed: deploy, rollback, status, artex-image)" ;;
+  *) die 2 "unknown command (allowed: deploy, rollback, status, artex-image, restart SERVICE)" ;;
 esac
 
 # ---- reading .env without sourcing it ----
@@ -378,7 +388,29 @@ cmd_artex_image() {
   die 5 "the runner failed with the new image and did not come up with the previous setting either: check docker compose ps and logs"
 }
 
+# ---- restarting one service ----
+wait_service() { # healthy or running; gives up after POLLS checks
+  n=0
+  while :; do
+    case "$(service_state "$1")" in healthy|running) return 0 ;; esac
+    n=$((n + 1))
+    [ "$n" -lt "$POLLS" ] || { note "$1 is not healthy after $POLLS checks"; return 1; }
+    sleep "$POLL"
+  done
+}
+cmd_restart() {
+  acquire_lock; preflight
+  say "recreating $RESTART_SERVICE (same images, same .env; nothing is pulled and no other service is touched)"
+  if compose up -d --no-build --no-deps --force-recreate "$RESTART_SERVICE" >/dev/null && wait_service "$RESTART_SERVICE" && smoke_local; then
+    mkdir -p "$STATE"; printf '%s restart %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RESTART_SERVICE" >> "$STATE/log"
+    say "done"; note "$RESTART_SERVICE is up and the gateway answers over HTTPS"
+    exit 0
+  fi
+  die 4 "$RESTART_SERVICE did not come back healthy (nothing in .env was changed, so there is nothing to roll back): check docker compose ps and docker compose logs $RESTART_SERVICE"
+}
+
 case "$verb" in
+  restart) cmd_restart ;;
   artex-image) cmd_artex_image ;;
   deploy)
     # Once per deploy, before the lock: a script that was just replaced on disk must not keep running from its old text, so start it again from the new one.

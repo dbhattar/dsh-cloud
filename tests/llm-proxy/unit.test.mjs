@@ -410,7 +410,7 @@ test('concurrency limit: extra in-flight requests are refused while others are r
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(ok().json));
   });
   await new Promise((r) => up.listen(0, '127.0.0.1', r));
-  const cfg = loadConfig(baseEnv({ UPSTREAM_BASE_URL: `http://127.0.0.1:${up.address().port}/v1`, MAX_CONCURRENT: '1' }));
+  const cfg = loadConfig(baseEnv({ UPSTREAM_BASE_URL: `http://127.0.0.1:${up.address().port}/v1`, MAX_CONCURRENT: '1', LIMIT_WAIT_SECONDS: '0' }));
   const store = new UsageStore(':memory:');
   const { user: server } = createProxy({ cfg, store, log: () => {} });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -434,6 +434,107 @@ test('concurrency limit: extra in-flight requests are refused while others are r
     up.closeAllConnections();
     server.close();
     up.close();
+  }
+});
+
+/** A proxy over a fake provider whose answers wait on a gate, for the tests of waiting for a slot. */
+async function gatedProxy(env) {
+  let release;
+  let gate = new Promise((r) => (release = r));
+  const up = http.createServer(async (req, res) => {
+    for await (const _ of req);
+    await gate;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(ok().json));
+  });
+  await new Promise((r) => up.listen(0, '127.0.0.1', r));
+  const cfg = loadConfig(baseEnv({ UPSTREAM_BASE_URL: `http://127.0.0.1:${up.address().port}/v1`, ...env }));
+  const store = new UsageStore(':memory:');
+  const { user: server } = createProxy({ cfg, store, log: () => {} });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    store,
+    token: store.issueToken(1),
+    open: () => release(),
+    call(token, signal) {
+      return fetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
+        method: 'POST',
+        signal,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: MODEL, messages: [] }),
+      });
+    },
+    async close() {
+      release();
+      server.closeAllConnections();
+      up.closeAllConnections();
+      server.close();
+      up.close();
+    },
+  };
+}
+
+test('concurrency limit: a request waits for a free slot instead of being refused, then succeeds', async () => {
+  const h = await gatedProxy({ MAX_CONCURRENT: '1', LIMIT_WAIT_SECONDS: '10' });
+  try {
+    const first = h.call(h.token);
+    await new Promise((r) => setTimeout(r, 200));
+    const second = h.call(h.token); // would have been 429 "Too many requests in flight" before
+    await new Promise((r) => setTimeout(r, 400));
+    h.open();
+    assert.equal((await first).status, 200);
+    assert.equal((await second).status, 200, 'it waited for the slot');
+  } finally {
+    await h.close();
+  }
+});
+
+test('concurrency limit: the wait is bounded, then the request gets 429 with Retry-After', async () => {
+  const h = await gatedProxy({ MAX_CONCURRENT: '1', LIMIT_WAIT_SECONDS: '1' });
+  try {
+    const first = h.call(h.token);
+    await new Promise((r) => setTimeout(r, 200));
+    const started = Date.now();
+    const r = await h.call(h.token);
+    assert.equal(r.status, 429);
+    assert.equal((await r.json()).error.message, 'Too many requests in flight.');
+    assert.ok(Date.now() - started >= 800, 'it waited about the configured time');
+    h.open();
+    await first;
+  } finally {
+    await h.close();
+  }
+});
+
+test('concurrency limit: a client that leaves while waiting does not take the slot', async () => {
+  const h = await gatedProxy({ MAX_CONCURRENT: '1', LIMIT_WAIT_SECONDS: '10' });
+  try {
+    const first = h.call(h.token);
+    await new Promise((r) => setTimeout(r, 200));
+    const ctrl = new AbortController();
+    const waiting = h.call(h.token, ctrl.signal).catch((e) => e.name);
+    await new Promise((r) => setTimeout(r, 300));
+    ctrl.abort();
+    assert.equal(await waiting, 'AbortError');
+    h.open();
+    assert.equal((await first).status, 200);
+    assert.equal((await h.call(h.token)).status, 200, 'the abandoned request did not keep the slot');
+  } finally {
+    await h.close();
+  }
+});
+
+test('rate limit: a per-minute window that reopens later than the wait allows is refused at once', async () => {
+  const h = await gatedProxy({ RATE_LIMIT_PER_MINUTE: '1', MAX_CONCURRENT: '0', LIMIT_WAIT_SECONDS: '5' });
+  try {
+    h.open();
+    assert.equal((await h.call(h.token)).status, 200);
+    const started = Date.now();
+    const r = await h.call(h.token);
+    assert.equal(r.status, 429);
+    assert.ok(Date.now() - started < 1000, 'no pointless wait');
+    assert.ok(Number(r.headers.get('retry-after')) >= 1);
+  } finally {
+    await h.close();
   }
 });
 
