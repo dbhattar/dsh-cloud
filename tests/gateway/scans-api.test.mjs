@@ -191,3 +191,54 @@ test('a script starting and cancelling in a loop is refused with 429 after 10 ch
     assert.equal((await w.call('POST', '/gw/api/scans', { cookie: w.jar.b, body: { domainId: w.verified(w.b, 'b.example.org'), profile: 'web_api' }, headers: SAME })).status, 201, "one account's loop does not block another");
   } finally { w.close(); }
 });
+
+// ---- results (slice S3): findings and downloads ----
+
+async function withFinding() {
+  const w = await world();
+  const dom = w.verified(w.a, 'a.example.org');
+  const scan = w.store.createScan(w.a, { domain: 'a.example.org', profile: 'web_api', timeoutSeconds: 600 }, Date.now());
+  w.store.saveFindings(scan.id, [{ severity: 'high', name: 'Exposed .env', vulnclass: 'info_disclosure', summary: 's', evidence: 'e', status: 'open', verification: 'verified', assets: ['https://a.example.org/.env'] }]);
+  return { w, scan, dom };
+}
+
+test('findings and downloads: only the owner reads them; another account, a stranger and a made-up id all get the same 404', async () => {
+  const { w, scan } = await withFinding();
+  try {
+    const mine = await w.call('GET', `/gw/api/scans/${scan.id}/findings`, { cookie: w.jar.a });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.json.findings[0].name, 'Exposed .env');
+    assert.equal(mine.json.summary.high, 1);
+    const missing = await w.call('GET', '/gw/api/scans/999999/findings', { cookie: w.jar.a });
+    assert.equal(missing.status, 404);
+    for (const path of [`/gw/api/scans/${scan.id}/findings`, `/gw/api/scans/${scan.id}/export?format=md`, `/gw/api/scans/${scan.id}/export?format=json`]) {
+      const other = await w.call('GET', path, { cookie: w.jar.b }); // bob has ARTEX too, and it is not his scan
+      assert.equal(other.status, 404, path);
+      assert.equal(other.json.error, 'No such scan.');
+      assert.ok(!other.text.includes('Exposed'), 'nothing of the finding');
+      assert.equal((await w.call('GET', path)).status, 401, `${path} needs a session`);
+      assert.equal((await w.call('GET', path, { cookie: w.jar.plain })).status, 404, 'an account without ARTEX: the answer for a route that does not exist');
+    }
+    assert.deepEqual((await w.call('GET', '/gw/api/scans/999999/export', { cookie: w.jar.b })).json, (await w.call('GET', `/gw/api/scans/${scan.id}/export`, { cookie: w.jar.b })).json, 'someone else\'s id and an unknown id answer alike');
+  } finally { w.close(); }
+});
+
+test('a download is a file, not a page: a fixed name, no HTML type, no sniffing, no caching; the format is a whitelist', async () => {
+  const { w, scan } = await withFinding();
+  try {
+    const md = await w.call('GET', `/gw/api/scans/${scan.id}/export`, { cookie: w.jar.a });
+    assert.equal(md.status, 200);
+    assert.match(md.headers['content-type'], /^text\/markdown/);
+    assert.equal(md.headers['content-disposition'], `attachment; filename="scan-${scan.id}.md"`, 'the domain is not in the file name');
+    assert.equal(md.headers['x-content-type-options'], 'nosniff');
+    assert.equal(md.headers['cache-control'], 'no-store');
+    assert.match(md.text, /Exposed \.env/);
+    const js = await w.call('GET', `/gw/api/scans/${scan.id}/export?format=json`, { cookie: w.jar.a });
+    assert.match(js.headers['content-type'], /^application\/json/);
+    assert.equal(JSON.parse(js.text).findings.length, 1);
+    for (const bad of ['html', 'MD', '../x', 'md%00', '']) assert.equal((await w.call('GET', `/gw/api/scans/${scan.id}/export?format=${bad}`, { cookie: w.jar.a })).status, 400, `format=${bad}`);
+    assert.equal((await w.call('POST', `/gw/api/scans/${scan.id}/export`, { cookie: w.jar.a, headers: SAME })).status === 200, false, 'read only');
+    assert.equal((await w.call('POST', `/gw/api/scans/${scan.id}/findings`, { cookie: w.jar.a, headers: SAME })).status === 200, false);
+    for (const p of ['/findings/1', '/export/x', '/findings%2f..', '/nope']) assert.notEqual((await w.call('GET', `/gw/api/scans/${scan.id}${p}`, { cookie: w.jar.a })).status, 200, p);
+  } finally { w.close(); }
+});

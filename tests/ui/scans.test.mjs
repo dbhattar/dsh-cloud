@@ -33,7 +33,7 @@ test('scans page: nothing to scan without a verified domain; start, watch, cance
   const manager = new SandboxManager({ runner, cfg, log: () => {}, volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id) });
   const audit = new Audit({ store, log: () => {} });
   const state = new Map();
-  const backend = { begin: async (j) => { state.set(j.scanId, 'running'); }, poll: async (id) => state.get(id) ?? 'unknown', collect: async () => ({ counts: { critical: 0, high: 1, medium: 2, low: 3 } }), stop: async () => {}, remove: async (id) => { state.delete(id); } };
+  const backend = { begin: async (j) => { state.set(j.scanId, 'running'); }, poll: async (id) => state.get(id) ?? 'unknown', collect: async () => ({ counts: { critical: 0, high: 1, medium: 2, low: 3 }, findings: [{ name: '<img src=x onerror="window.__pwned=1"> Exposed .env', severity: 'high', vulnclass: 'info_disclosure', summary: 'Anyone can read the file. [click](javascript:alert(1))', evidence: 'GET /.env\nDB_PASSWORD=hunter2hunter2', verification_status: 'verified', assets: ['https://app.example.org/.env'] }] }), stop: async () => {}, remove: async (id) => { state.delete(id); } };
   const scans = new ScanManager({ store, backend, audit, log: () => {}, limits: { perDay: 5, maxSeconds: 3600, pool: 2, queueMax: 10 } });
   const server = createGateway({ cfg, store, manager, scans, audit, log: () => {} });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
@@ -100,6 +100,34 @@ test('scans page: nothing to scan without a verified domain; start, watch, cance
     await page.getByText('Finished', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Findings by severity').first().innerText().then((x) => x.replace(/\s+/g, ' ')), '0 critical 1 high 2 medium 3 low');
     await shot('scans-done');
+
+    // Results: the findings are text (a name that is markup shows as characters and runs nothing), a secret is masked, downloads are links to the files.
+    const doneCard = page.locator('li', { hasText: 'Finished' });
+    await doneCard.getByRole('button', { name: /Show the findings/ }).click();
+    await page.getByText('not verified').waitFor();
+    await page.getByText('Exposed .env').waitFor();
+    assert.match(await page.getByText('Exposed .env').first().innerText(), /^<img src=x onerror="window.__pwned=1"> Exposed \.env$/, 'markup in a name is shown as text');
+    assert.equal(await page.locator('main img').count(), 0, 'no element was made from it');
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, 'and nothing ran');
+    assert.equal(await page.locator('main a[href^="javascript:"]').count(), 0, 'no link was made from the summary');
+    const evidence = await page.locator('pre').first().innerText();
+    assert.match(evidence, /DB_PASSWORD=\[redacted\]/);
+    assert.ok(!evidence.includes('hunter2'), 'the password is masked');
+    const sid = store.scansOf(uid).find((x) => x.status === 'done').id;
+    assert.equal(await page.getByRole('link', { name: /Markdown/ }).getAttribute('href'), `/gw/api/scans/${sid}/export?format=md`);
+    const file = await page.evaluate(async (u) => { const r = await fetch(u); return { type: r.headers.get('content-type'), disp: r.headers.get('content-disposition'), text: await r.text() }; }, `/gw/api/scans/${sid}/export?format=md`);
+    assert.match(file.type, /^text\/markdown/);
+    assert.match(file.disp, /^attachment/);
+    assert.ok(!file.text.includes('hunter2'));
+    await shot('scans-findings');
+    await doneCard.getByRole('button', { name: /Hide the findings/ }).click();
+    await page.getByText('not verified').waitFor({ state: 'detached' });
+
+    // Scan again: the same domain, type and time limit, as a new scan.
+    const before = store.scansOf(uid).length;
+    await doneCard.getByRole('button', { name: /again/ }).click();
+    await page.getByText('Waiting for a place').waitFor();
+    assert.equal(store.scansOf(uid).length, before + 1);
     assert.deepEqual(errors, [], 'no script errors');
     await context.close();
   } finally {

@@ -94,3 +94,16 @@
 .s_stopped { background: var(--dsw-alias-label-tertiary); }
 .s_failed { background: var(--dsw-alias-state-error-primary); }
 .armed { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
+
+.results { display: grid; gap: 10px; padding: 0 16px 14px; }
+.notice { margin: 0; padding: 8px 10px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); border-radius: var(--dsw-radius-sm); }
+.findings { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.finding { display: grid; gap: 4px; padding: 10px 12px; min-width: 0; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 10px; }
+.findingHead { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.findingName { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
+.sev { flex: none; padding: 1px 7px; font-size: 11px; font-weight: 600; text-transform: uppercase; border-radius: 999px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); }
+.sev_critical, .sev_high { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
+.sev_medium { color: var(--dsw-alias-state-warn-primary, #b25e09); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b25e09) 10%, transparent); }
+.text { margin: 0; font-size: 13px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.evidence { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; font-size: 12px; line-height: 17px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--dsw-alias-bg-layer-2); border-radius: var(--dsw-radius-sm); }
+.links { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }

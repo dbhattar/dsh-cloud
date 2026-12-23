@@ -10,7 +10,7 @@ import { SCAN_PROFILES, ScanManager, TASK_SETTINGS, buildTask } from '../../gate
 /** A backend that does what the test tells it to. `calls` records every call in order. */
 function fakeBackend() {
   const b = {
-    calls: [], state: new Map(), beginGate: null, beginError: null, collectError: null, counts: { critical: 0, high: 1, medium: 2, low: 0 }, pollError: null,
+    calls: [], state: new Map(), beginGate: null, beginError: null, collectError: null, counts: { critical: 0, high: 1, medium: 2, low: 0 }, findings: [], pollError: null,
     async begin(job) {
       b.calls.push(['begin', job.scanId]);
       b.lastJob = job;
@@ -19,7 +19,7 @@ function fakeBackend() {
       b.state.set(job.scanId, 'running');
     },
     async poll(id) { b.calls.push(['poll', id]); if (b.pollError) throw new Error(b.pollError); return b.state.get(id) ?? 'unknown'; },
-    async collect(id) { b.calls.push(['collect', id]); if (b.collectError) throw new Error(b.collectError); return { counts: b.counts }; },
+    async collect(id) { b.calls.push(['collect', id]); if (b.collectError) throw new Error(b.collectError); return { counts: b.counts, findings: b.findings }; },
     async stop(id) { b.calls.push(['stop', id]); },
     async remove(id) { b.calls.push(['remove', id]); b.state.delete(id); },
   };
@@ -262,4 +262,56 @@ test('sweep: instances of scans that are over, or that no row knows, are removed
   assert.equal(await w.scans.sweep(), 0);
   delete w.backend.sweep;
   assert.equal(await w.scans.sweep(), 0, 'no sweep on the backend: nothing to do, no error');
+});
+
+test('findings are reduced to plain bounded text before they are stored, and are stored before the instance is removed', async () => {
+  const w = world();
+  const [u] = w.users;
+  w.backend.findings = [
+    { name: '<img src=x onerror=alert(1)> Exposed /.env', severity: 'HIGH', vulnclass: 'info_disclosure', summary: 'DB_PASSWORD=hunter2hunter2 was readable', evidence: 'GET /.env\nAuthorization: Bearer abc.def.ghi\n' + 'x'.repeat(50_000), status: 'open', verification_status: 'verified', assets: ['https://app.example.org/.env'] },
+    'not an object', null, { severity: 'critical' },
+  ];
+  const scan = w.scans.submit(u, { domainId: w.verified(u, 'app.example.org'), profile: 'web_api', timeoutSeconds: 600 });
+  await w.scans.tick(); await settle();
+  w.backend.state.set(scan.id, 'finished');
+  w.backend.calls.length = 0;
+  await w.scans.tick();
+  const stored = w.store.findingsOf(u.id, scan.id);
+  assert.equal(stored.length, 1, 'only the entry with a name or summary is kept');
+  assert.equal(stored[0].severity, 'high');
+  assert.ok(!stored[0].summary.includes('hunter2'), 'the password is masked');
+  assert.ok(!stored[0].evidence.includes('abc.def.ghi'), 'the bearer token is masked');
+  assert.ok(stored[0].evidence.length <= 8000, 'bounded');
+  assert.ok(w.backend.calls.some(([c]) => c === 'remove'));
+  assert.equal(w.store.scanById(scan.id).status, 'done');
+});
+
+test('a scan that is cancelled keeps the partial findings it had; a collect that throws stores none and ends collect_failed', async () => {
+  const w = world();
+  const [u] = w.users;
+  w.backend.findings = [{ name: 'Found before the stop', severity: 'low' }];
+  const scan = w.scans.submit(u, { domainId: w.verified(u, 'app.example.org'), profile: 'web_api', timeoutSeconds: 600 });
+  await w.scans.tick(); await settle();
+  await w.scans.cancel(u, scan.id);
+  await w.scans.tick();
+  assert.equal(w.store.scanById(scan.id).status, 'stopped');
+  assert.deepEqual(w.store.findingsOf(u.id, scan.id).map((f) => f.name), ['Found before the stop']);
+  const w2 = world();
+  const [u2] = w2.users;
+  w2.backend.collectError = 'boom';
+  const s2 = w2.scans.submit(u2, { domainId: w2.verified(u2, 'b.example.org'), profile: 'web_api', timeoutSeconds: 600 });
+  await w2.scans.tick(); await settle();
+  w2.backend.state.set(s2.id, 'finished');
+  await w2.scans.tick();
+  assert.equal(w2.store.scanById(s2.id).reason, 'collect_failed');
+  assert.deepEqual(w2.store.findingsOf(u2.id, s2.id), []);
+});
+
+test('findingsOf answers null for another account\'s scan, the same as for one that does not exist', async () => {
+  const w = world();
+  const [u, other] = w.users;
+  const scan = w.scans.submit(u, { domainId: w.verified(u, 'app.example.org'), profile: 'web_api', timeoutSeconds: 600 });
+  assert.deepEqual(w.store.findingsOf(u.id, scan.id), []);
+  assert.equal(w.store.findingsOf(other.id, scan.id), null);
+  assert.equal(w.store.findingsOf(u.id, 99999), null);
 });

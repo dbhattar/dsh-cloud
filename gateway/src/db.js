@@ -177,6 +177,12 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS scans_user ON scans (user_id, id);
       CREATE INDEX IF NOT EXISTS scans_status ON scans (status);
+      CREATE TABLE IF NOT EXISTS scan_findings (
+        scan_id INTEGER NOT NULL REFERENCES scans(id),
+        position INTEGER NOT NULL,
+        finding TEXT NOT NULL,
+        PRIMARY KEY (scan_id, position)
+      );
     `);
     // Columns added after the first release: add them to databases that predate them.
     const columns = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
@@ -508,6 +514,24 @@ export class Store {
   }
   scansCreatedSince(userId, since) {
     return Number(this.db.prepare('SELECT COUNT(*) AS n FROM scans WHERE user_id = ? AND created_at >= ?').get(userId, since).n);
+  }
+  /** Replace a scan's findings with this (already sanitised) list. One transaction, so a reader never sees half a list. */
+  saveFindings(scanId, findings) {
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM scan_findings WHERE scan_id = ?').run(scanId);
+      const ins = this.db.prepare('INSERT INTO scan_findings (scan_id, position, finding) VALUES (?, ?, ?)');
+      findings.forEach((f, i) => ins.run(scanId, i, JSON.stringify(f)));
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  /** The findings of one of this account's scans, in stored order, or null when the account has no such scan (another account's id answers the same). */
+  findingsOf(userId, scanId) {
+    if (!this.scanOf(userId, scanId)) return null;
+    return this.db.prepare('SELECT finding FROM scan_findings WHERE scan_id = ? ORDER BY position').all(scanId).map((r) => JSON.parse(r.finding));
   }
   /**
    * Move a scan from one of the `from` states to `to`, only if it is still in one of them (so two things advancing the same scan cannot both win).
