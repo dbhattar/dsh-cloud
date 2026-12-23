@@ -1,3 +1,5 @@
+import { isScanSandboxId } from '../../common/scan-ids.js';
+
 /** Client for the sandbox-runner's narrow API. The gateway has no Docker access of its own. */
 export class RunnerClient {
   constructor({ url, secret, fetchImpl = fetch }) {
@@ -60,8 +62,12 @@ export class RunnerClient {
     if (!res.ok) throw new Error(`runner GET /v1/usage -> ${res.status}`);
     return res.json();
   }
-  /** [{ userId, running, kind }] for every sandbox container. */
+  /** [{ userId, running, kind }] for every account sandbox container. Scan instances (common/scan-ids.js) are not listed: the manager's idle stop, eviction and disk rules are for people's sandboxes. */
   async list() {
-    return (await this.#call('GET', '')).data;
+    return (await this.#call('GET', '')).data.filter((s) => !isScanSandboxId(s.userId));
+  }
+  /** [{ userId, running, kind }] for the scan instances only (userId is the instance id). */
+  async listScans() {
+    return (await this.#call('GET', '')).data.filter((s) => isScanSandboxId(s.userId));
   }
 }

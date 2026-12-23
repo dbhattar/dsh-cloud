@@ -246,3 +246,20 @@ test('submit: hostile or wrong input is a ScanError, never an exception; only a 
   bad({ domainId: 999999, profile: 'web_api' }, 'not_found');
   assert.equal(w.store.scansOf(a.id).length, 0, 'nothing was queued');
 });
+
+test('sweep: instances of scans that are over, or that no row knows, are removed and audited; the active scans keep theirs; a backend without sweep is fine', async () => {
+  const w = world();
+  const [u] = w.users;
+  const instances = new Set([1, 2, 3]);
+  w.backend.sweep = async (isActive) => { let n = 0; for (const id of [...instances]) if (!isActive(id)) { instances.delete(id); n += 1; } return n; };
+  const active = w.scans.submit(u, { domainId: w.verified(u, 'app.example.org'), profile: 'web_api' }); // scan 1, queued: active
+  assert.equal(active.id, 1);
+  const over = w.store.createScan(u.id, { domain: 'x.example.org', profile: 'web_api', timeoutSeconds: 600 }); // scan 2
+  w.store.moveScan(over.id, ['queued'], 'stopped', { reason: 'cancelled', finishedAt: 1 });
+  assert.equal(await w.scans.sweep(), 2, 'scan 2 is over and scan 3 has no row');
+  assert.deepEqual([...instances], [1]);
+  assert.equal(w.events().filter((e) => e.event === 'scan.swept').length, 1);
+  assert.equal(await w.scans.sweep(), 0);
+  delete w.backend.sweep;
+  assert.equal(await w.scans.sweep(), 0, 'no sweep on the backend: nothing to do, no error');
+});

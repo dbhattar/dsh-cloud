@@ -6,6 +6,7 @@ import { KIND_LABEL, LABEL, LLM_LABEL, LLM_LABEL_VALUE, TARGETS_LABEL, VOLUME_KE
 import { SPEC_KINDS } from './kinds.js';
 import { DEFAULT_KIND, isKind } from '../../common/kinds.js';
 import { isCleanHostname } from '../../common/hostname.js';
+import { isScanSandboxId } from '../../common/scan-ids.js';
 
 const USER_ID = /^[1-9][0-9]{0,15}$/;
 const LLM_TOKEN = /^[A-Za-z0-9_-]{1,200}$/;
@@ -18,8 +19,17 @@ function cleanHosts(value) {
   if (!Array.isArray(value) || value.length > MAX_EGRESS_HOSTS || !value.every((h) => typeof h === 'string' && isCleanHostname(h))) throw new HttpError(400, 'invalid egressHosts');
   return [...new Set(value)].sort();
 }
-/** The sorted union that an ARTEX sandbox's scan targets are: the operator's and the account's. */
-const targetList = (cfg, own) => [...new Set([...cfg.artexTargetHosts, ...own])].sort();
+/**
+ * The sorted union that an ARTEX sandbox's scan targets are: the operator's and the account's. A scan instance (an id in the scan range, common/scan-ids.js)
+ * gets only its own one host: the operator's targets are for the operator's and the accounts' own ARTEX sandboxes, not for a stranger's scan.
+ */
+const targetList = (cfg, own, id) => [...new Set([...(isScanSandboxId(id) ? [] : cfg.artexTargetHosts), ...own])].sort();
+/** A scan instance is an ARTEX container with exactly one host reachable: anything else asked for an id in the scan range is a 400. */
+function checkScanInstance(id, kind, own) {
+  if (!isScanSandboxId(id)) return;
+  if (kind !== 'artex') throw new HttpError(400, 'a scan instance is an ARTEX sandbox');
+  if (own.length !== 1) throw new HttpError(400, 'a scan instance reaches exactly one host');
+}
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -168,7 +178,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
         // False when the container was made from an image other than the one this runner would use now (a new release of the sandbox image: for
         // ARTEX, ARTEX_SANDBOX_IMAGE changed). The gateway recreates a stopped one, volumes kept, so its next start runs the new image.
         imageCurrent: await imageIsCurrent(info),
-        targetsCurrent: (info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex' || (info.Config?.Labels?.[TARGETS_LABEL] ?? '') === targetList(cfg, own).join(','),
+        targetsCurrent: (info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex' || (info.Config?.Labels?.[TARGETS_LABEL] ?? '') === targetList(cfg, own, id).join(','),
       });
     }
     if (action === undefined && method === 'POST') {
@@ -176,6 +186,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       if (!isKind(kind, kinds)) throw new HttpError(400, 'invalid kind'); // before anything is created
       const own = cleanHosts(egressHosts);
       if (own.length && kind !== 'artex') throw new HttpError(400, 'egressHosts is only for ARTEX sandboxes');
+      checkScanInstance(id, kind, own);
       if (volumeKey !== '' && !(typeof volumeKey === 'string' && VOLUME_KEY.test(volumeKey))) throw new HttpError(400, 'invalid volumeKey');
       if (llmToken !== undefined && !(typeof llmToken === 'string' && LLM_TOKEN.test(llmToken))) {
         throw new HttpError(400, 'invalid llmToken');
@@ -183,7 +194,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       if (llmToken && !cfg.llmProxyUrl) throw new HttpError(400, 'llm proxy is not configured');
       if (await docker.inspect(name)) throw new HttpError(409, 'sandbox already exists');
       const shared = await networks.ensure(id, kind, kind === 'artex' ? own : undefined);
-      const wanted = kind === 'artex' ? targetList(cfg, own) : [];
+      const wanted = kind === 'artex' ? targetList(cfg, own, id) : [];
       const targets = wanted.length ? await resolveTargets(wanted, resolve, log) : {};
       const hosts = { ...targets, ...shared }; // a shared service's name always wins
       await docker.create(name, buildSpec(cfg, id, llmToken, hosts, volumeKey, kind, kinds, wanted));
@@ -232,6 +243,7 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
       const info = await docker.inspect(name);
       if (!info) throw new HttpError(404, 'no such sandbox');
       if ((info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex') throw new HttpError(400, 'only an ARTEX sandbox has an egress proxy of its own');
+      checkScanInstance(id, 'artex', own);
       if (!(await networks.setProxyHosts(id, own))) throw new HttpError(404, 'no network yet');
       return json(res, 204);
     }

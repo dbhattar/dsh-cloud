@@ -81,6 +81,11 @@ services:
       GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-} # Google Analytics 4 id (G-XXXX) for page views on the sign-in, dashboard and workspace pages; empty = off (docs/analytics.md)
       SANDBOX_WRITES_PER_MINUTE: ${SANDBOX_WRITES_PER_MINUTE:-30} # creates, renames, deletes and switches one account may make per minute; 0 = no limit
       ENABLED_KINDS: ${ENABLED_KINDS:-} # other kinds of sandbox people may create (common/kinds.js); empty = the harness only
+      SCANS_ENABLED: ${SCANS_ENABLED:-} # true = managed scans of verified domains (docs/design-scan-service.md): one throwaway ARTEX instance per scan. Needs ARTEX in ENABLED_KINDS. Off by default
+      SCANS_PER_DAY: ${SCANS_PER_DAY:-} # scans one account may start in 24 hours (default 3)
+      SCAN_MAX_SECONDS: ${SCAN_MAX_SECONDS:-} # longest time limit a scan may be given (default 3600)
+      SCAN_POOL: ${SCAN_POOL:-} # scans running at once, all accounts together (default 2); each is an ARTEX container of up to ARTEX_MEMORY_MB
+      SCAN_QUEUE_MAX: ${SCAN_QUEUE_MAX:-} # scans waiting for a place before new ones are refused (default 10)
       # A sandbox whose agent is busy (model calls or CPU use) stays up with no browser attached, up to this long after
       # the user's last activity (0 = stop idle sandboxes as before). Idle stop is IDLE_SECONDS.
       WORKSPACE_NAME: ${WORKSPACE_NAME:-Workspace} # replaces the harness's "DSH Local Build" label in the sidebar
