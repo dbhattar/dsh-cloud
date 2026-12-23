@@ -383,3 +383,37 @@ test('onFinished: called once per scan that ends, with the scan as it ended; not
   await w.scans.tick(); await w.scans.tick();
   assert.deepEqual(seen.at(-1).slice(0, 3), [c.id, 'stopped', 'cancelled']);
 });
+
+test('the budget follows the depth: quick, standard and deep, and standard for the older request shape; hostile options never change it', async () => {
+  const w = world({ perDay: 20, pool: 1 });
+  const seen = [];
+  for (const [i, body] of [[1, { preset: 'quick' }], [2, { preset: 'standard' }], [3, { preset: 'deep' }], [4, {}]]) {
+    const user = w.users[0];
+    const b = i === 4 ? { domainId: w.verified(user, `old${i}.example.org`), profile: 'web_api', timeoutSeconds: 600 } : { domainId: w.verified(user, `p${i}.example.org`), ...body };
+    const scan = w.scans.submit(user, b);
+    await w.scans.tick(); await settle();
+    seen.push(w.backend.lastJob.depth);
+    w.scans.cancel(user, scan.id);
+    await w.scans.tick(); await settle();
+  }
+  assert.deepEqual(seen, ['quick', 'standard', 'deep', 'standard']);
+  const { depthOf } = await import('../../gateway/src/scan-options.js');
+  for (const bad of [null, undefined, {}, { preset: 'enormous' }, { preset: '__proto__' }, { preset: 'constructor' }, { preset: ['deep'] }, { preset: { toString: 1 } }, 'deep']) assert.equal(depthOf(bad), 'standard', JSON.stringify(bad));
+});
+
+test('how much of its budget a scan had used is kept when it ends, and is null when it was never measured', async () => {
+  const w = world();
+  w.backend.usage = async () => ({ used: 1_500_000, budget: 3_000_000, exhausted: false });
+  const a = await runningScan(w, w.users[0], { n: 'a' });
+  await w.scans.tick();
+  w.backend.state.set(a.id, 'finished');
+  await w.scans.tick(); await w.scans.tick(); await settle();
+  assert.equal(w.store.scanById(a.id).status, 'done');
+  assert.equal(w.store.scanById(a.id).workUsed, 0.5);
+  assert.equal(w.scans.budgetUsed(a.id), null, 'the live figure is gone');
+  const w2 = world();
+  const b = await runningScan(w2, w2.users[0], { n: 'b' });
+  w2.backend.state.set(b.id, 'finished');
+  await w2.scans.tick(); await w2.scans.tick(); await settle();
+  assert.equal(w2.store.scanById(b.id).workUsed, null, 'no usage call, no figure');
+});

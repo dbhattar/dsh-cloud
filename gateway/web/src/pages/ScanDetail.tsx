@@ -285,7 +285,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
               </section>
             </>
           )}
-          {scan.finishedAt && <p className={styles.fine}>Finished {day(scan.finishedAt)}.</p>}
+          {scan.finishedAt && <p className={styles.fine}>Finished {day(scan.finishedAt)}.{scan.budgetUsed !== null && ` It used ${Math.round(scan.budgetUsed * 100)}% of the work it was allowed.`}</p>}
         </>
       )}
     </AppShell>

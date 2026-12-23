@@ -53,7 +53,7 @@ export class UsageStore {
       );
     `);
     // Databases made before scan budgets: add the columns in place. `usage.scan_tokens` is the part of a day's tokens that scans used.
-    for (const [table, col] of [['sandbox_tokens', 'scan INTEGER NOT NULL DEFAULT 0'], ['usage', 'scan_tokens INTEGER NOT NULL DEFAULT 0']]) {
+    for (const [table, col] of [['sandbox_tokens', 'scan INTEGER NOT NULL DEFAULT 0'], ['usage', 'scan_tokens INTEGER NOT NULL DEFAULT 0'], ['sandbox_tokens', "scan_depth TEXT NOT NULL DEFAULT 'standard'"]]) {
       if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col.split(' ')[0])) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`);
     }
   }
@@ -73,7 +73,7 @@ export class UsageStore {
    * Issue a fresh token for a sandbox of the user, invalidating that sandbox's previous one (and no other). `sandboxId` defaults to
    * the user id: the user's first sandbox. The plaintext is returned once.
    */
-  issueToken(userId, now = Date.now(), sandboxId = userId, { scan = false } = {}) {
+  issueToken(userId, now = Date.now(), sandboxId = userId, { scan = false, depth = 'standard' } = {}) {
     const token = `dshu_${randomBytes(32).toString('base64url')}`;
     // A scan token is always a sandbox_tokens row: the `tokens` row is the user's own first sandbox and is never a scan.
     if (scan && sandboxId === userId) throw new Error('a scan token needs its own sandbox id');
@@ -88,10 +88,10 @@ export class UsageStore {
     }
     this.db
       .prepare(
-        `INSERT INTO sandbox_tokens (sandbox_id, user_id, token_hash, created_at, revoked_at, scan) VALUES (?, ?, ?, ?, NULL, ?)
-         ON CONFLICT(sandbox_id) DO UPDATE SET user_id = excluded.user_id, token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL, scan = excluded.scan`,
+        `INSERT INTO sandbox_tokens (sandbox_id, user_id, token_hash, created_at, revoked_at, scan, scan_depth) VALUES (?, ?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(sandbox_id) DO UPDATE SET user_id = excluded.user_id, token_hash = excluded.token_hash, created_at = excluded.created_at, revoked_at = NULL, scan = excluded.scan, scan_depth = excluded.scan_depth`,
       )
-      .run(sandboxId, userId, hash(token), now, scan ? 1 : 0);
+      .run(sandboxId, userId, hash(token), now, scan ? 1 : 0, scan ? depth : 'standard');
     return token;
   }
   /** Cut off every sandbox of the user (suspension). */
@@ -139,6 +139,11 @@ export class UsageStore {
   }
 
   /** Tokens one scan job has used so far, over its whole life. */
+  /** The depth this scan's token was issued for: quick, standard or deep ('standard' when it has none). */
+  scanDepthOf(sandboxId) {
+    const d = this.db.prepare('SELECT scan_depth FROM sandbox_tokens WHERE sandbox_id = ?').get(sandboxId)?.scan_depth;
+    return d === 'quick' || d === 'deep' ? d : 'standard';
+  }
   scanJobUsed(sandboxId) {
     return Number(this.db.prepare('SELECT COALESCE(SUM(tokens), 0) AS n FROM scan_jobs WHERE sandbox_id = ?').get(sandboxId).n);
   }

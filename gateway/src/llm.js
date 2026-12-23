@@ -46,9 +46,9 @@ export class LlmProxyClient {
    * New token for one sandbox of the user; that sandbox's previous token stops working and no other sandbox's does. `sandboxId`
    * defaults to the user id (the user's first sandbox). Usage and quotas are counted per user whichever sandbox made the call.
    */
-  async issueToken(userId, sandboxId = userId, { scan = false } = {}) {
+  async issueToken(userId, sandboxId = userId, { scan = false, depth = 'standard' } = {}) {
     // `scan: true` makes it a managed scan's token: the proxy meters it against the scan budgets, not the user's allowance.
-    const { token } = await this.#call('POST', '/admin/tokens', { userId, ...(sandboxId === userId ? {} : { sandboxId }), ...(scan ? { scan: true } : {}) });
+    const { token } = await this.#call('POST', '/admin/tokens', { userId, ...(sandboxId === userId ? {} : { sandboxId }), ...(scan ? { scan: true, ...(depth !== 'standard' ? { depth } : {}) } : {}) });
     if (!token) throw new Error('llm-proxy returned no token');
     return token;
   }

@@ -37,7 +37,10 @@ export function loadConfig(env = process.env) {
     globalDailyTokenBudget: int('GLOBAL_DAILY_TOKEN_BUDGET', 0),
     // Managed scans (a scan instance's token) have budgets of their own and do not use the user's allowance above: one job's total over
     // its whole life, and all of one user's scans per UTC day. Both still count toward the shared budget. 0 disables the cap.
+    // `scanJobTokenBudget` is the Standard depth (and a scan with no depth); Quick and Deep have their own.
     scanJobTokenBudget: int('SCAN_JOB_TOKEN_BUDGET', 3_000_000),
+    scanJobTokenBudgetQuick: int('SCAN_JOB_TOKEN_BUDGET_QUICK', 1_050_000),
+    scanJobTokenBudgetDeep: int('SCAN_JOB_TOKEN_BUDGET_DEEP', 6_000_000),
     scanDailyTokenQuota: int('SCAN_DAILY_TOKEN_QUOTA', 6_000_000),
     rateLimitPerMinute: int('RATE_LIMIT_PER_MINUTE', 60),
     maxConcurrent: int('MAX_CONCURRENT', 4),

@@ -55,6 +55,7 @@ const scanOptions = (text) => { try { const o = text ? JSON.parse(text) : null; 
 const scanRow = (r) => ({
   options: scanOptions(r.options),
   notify: Number(r.notify ?? 0) === 1,
+  workUsed: r.work_used === null || r.work_used === undefined ? null : Number(r.work_used),
   id: Number(r.id),
   userId: Number(r.user_id),
   domain: r.domain,
@@ -211,6 +212,7 @@ export class Store {
     if (!feedbackColumns.includes('read_at')) this.db.exec('ALTER TABLE feedback ADD COLUMN read_at INTEGER');
     const scanColumns = this.db.prepare('PRAGMA table_info(scans)').all().map((c) => c.name);
     if (!scanColumns.includes('options')) this.db.exec('ALTER TABLE scans ADD COLUMN options TEXT'); // the person\'s choices, validated JSON (gateway/src/scan-options.js)
+    if (!scanColumns.includes('work_used')) this.db.exec('ALTER TABLE scans ADD COLUMN work_used REAL'); // the share of its model budget the scan had used when it ended
     if (!scanColumns.includes('notify')) this.db.exec('ALTER TABLE scans ADD COLUMN notify INTEGER NOT NULL DEFAULT 0');
     if (!columns.includes('suspended_at')) this.db.exec('ALTER TABLE users ADD COLUMN suspended_at INTEGER');
     if (!columns.includes('vol_key')) this.db.exec('ALTER TABLE users ADD COLUMN vol_key TEXT'); // NULL: an account that predates volume keys keeps the old volume names
@@ -597,7 +599,7 @@ export class Store {
     const marks = from.map(() => '?').join(',');
     const sets = ['status = ?'];
     const args = [to];
-    for (const [key, col, f] of [['reason', 'reason', (v) => v], ['counts', 'counts', (v) => (v === null ? null : JSON.stringify(v))], ['startedAt', 'started_at', (v) => v], ['finishedAt', 'finished_at', (v) => v]]) {
+    for (const [key, col, f] of [['reason', 'reason', (v) => v], ['counts', 'counts', (v) => (v === null ? null : JSON.stringify(v))], ['startedAt', 'started_at', (v) => v], ['finishedAt', 'finished_at', (v) => v], ['workUsed', 'work_used', (v) => v]]) {
       if (Object.hasOwn(patch, key)) { sets.push(`${col} = ?`); args.push(f(patch[key])); }
     }
     const r = this.db.prepare(`UPDATE scans SET ${sets.join(', ')} WHERE id = ? AND status IN (${marks})`).run(...args, id, ...from);

@@ -83,6 +83,7 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await page.getByRole('button', { name: 'Start scan' }).waitFor();
     assert.equal(await page.getByLabel('Domain', { exact: true }).inputValue(), String(dom.id));
     assert.equal(await page.getByRole('radio', { name: /Standard/ }).isChecked(), true, 'standard is the default');
+    for (const [name, work] of [['Quick', 'Light'], ['Standard', 'Standard'], ['Deep', 'Extended']]) assert.match(await page.getByRole('radio', { name: new RegExp(name) }).locator('xpath=..').innerText(), new RegExp(`${work} work`), `${name} says how much work it allows`);
     await shot('new-scan');
     // Checks in the form: a path with a host is refused in place and the button waits; clearing a whole menu does the same.
     await page.getByLabel('Do not touch').fill('https://evil.example/\n/logout');
@@ -140,6 +141,8 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await page.getByRole('button', { name: 'Confirm cancel' }).click();
     await page.getByText('You cancelled it.').waitFor();
     await tickOn();
+    await page.reload();
+    await page.getByText('It used 50% of the work it was allowed.').waitFor({ timeout: 9000 }); // kept after the scan ended, when the live bar is gone
     await page.reload();
     await status('stopped').waitFor();
     assert.equal(await page.getByRole('button', { name: /Cancel scan/ }).count(), 0, 'nothing left to cancel');

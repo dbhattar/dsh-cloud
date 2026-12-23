@@ -17,6 +17,8 @@ const digest = (s) => createHash('sha256').update(s).digest();
  * gateway mounts; the admin secret is still required on top of that.
  */
 export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, now = Date.now }) {
+  /** One scan job's token budget, by the depth its token was issued for (each has its own policy); 0 means unlimited. Read live, so a policy change applies at once. */
+  const jobBudget = (sandboxId) => ({ quick: cfg.scanJobTokenBudgetQuick, deep: cfg.scanJobTokenBudgetDeep }[store.scanDepthOf(sandboxId)] ?? cfg.scanJobTokenBudget);
   const limiter = new Limiter({ perMinute: cfg.rateLimitPerMinute, maxConcurrent: cfg.maxConcurrent, now });
   // Admin-editable settings (policy.js): the stored overrides are applied to cfg now and on every change.
   const policies = createPolicies({ cfg, store, log, onChange: (c) => limiter.configure({ perMinute: c.rateLimitPerMinute, maxConcurrent: c.maxConcurrent }) });
@@ -90,8 +92,14 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       const scan = body.scan === true;
       if (body.scan !== undefined && typeof body.scan !== 'boolean') return fail(res, 400, 'invalid_request', 'scan must be true or false.');
       if (scan && sandboxId === id) return fail(res, 400, 'invalid_request', 'A scan needs its own sandboxId.');
-      audit('token.issue', { userId: id, ...(sandboxId !== id ? { sandboxId } : {}), ...(scan ? { scan: true } : {}) });
-      return sendJson(res, 200, { token: store.issueToken(id, now(), sandboxId, { scan }) });
+      // `depth` (quick, standard or deep) picks which per-scan budget applies to this scan. Only for a scan.
+      let depth = 'standard';
+      if (body.depth !== undefined) {
+        if (!scan || !['quick', 'standard', 'deep'].includes(body.depth)) return fail(res, 400, 'invalid_request', 'depth must be quick, standard or deep, and only for a scan.');
+        depth = body.depth;
+      }
+      audit('token.issue', { userId: id, ...(sandboxId !== id ? { sandboxId } : {}), ...(scan ? { scan: true } : {}), ...(depth !== 'standard' ? { depth } : {}) });
+      return sendJson(res, 200, { token: store.issueToken(id, now(), sandboxId, { scan, depth }) });
     }
     if (path === '/admin/activity' && req.method === 'GET') {
       // Users with a model request in flight or finished in the last 15 minutes (the gateway applies its own window).
@@ -127,7 +135,7 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       const sandboxId = userId(sm[1]);
       if (sandboxId === null || sandboxId < 1) return fail(res, 400, 'invalid_request', 'sandboxId must be a positive integer.');
       const used = store.scanJobUsed(sandboxId);
-      const budget = cfg.scanJobTokenBudget;
+      const budget = jobBudget(sandboxId);
       return sendJson(res, 200, { used, budget, exhausted: budget > 0 && used >= budget });
     }
     const m = /^\/admin\/(tokens|usage)(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(path);
@@ -218,9 +226,10 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       if (scanId !== null) {
         // A scan instance: its job budget and its owner's daily scan allowance, never the owner's own allowance.
         const retry = () => ({ 'retry-after': String(Math.max(1, Math.ceil((windows(now()).dayResetsAt - now()) / 1000))) });
-        if (cfg.scanJobTokenBudget > 0 && store.scanJobUsed(scanId) >= cfg.scanJobTokenBudget) {
+        const jobCap = jobBudget(scanId);
+        if (jobCap > 0 && store.scanJobUsed(scanId) >= jobCap) {
           status = 429;
-          audit('scan.job_budget', { userId, sandboxId: scanId, budget: cfg.scanJobTokenBudget }, { throttle: true });
+          audit('scan.job_budget', { userId, sandboxId: scanId, budget: jobCap }, { throttle: true });
           return fail(res, 429, 'budget_exhausted', 'This scan has used its token budget.', { 'retry-after': '86400' });
         }
         const sr = scanReport(store.scanUsedToday(userId, now()), cfg, now());

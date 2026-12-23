@@ -109,6 +109,8 @@ test('API: a customised scan is stored, audited by counts only, and its task car
     const dom = w.verified(w.a, 'app.example.org');
     const v = await w.call('GET', '/gw/api/scans');
     assert.deepEqual(v.json.presets.map((p) => [p.id, p.seconds, p.default]), [['quick', 600, false], ['standard', 1800, true], ['deep', 3600, false]]);
+    assert.deepEqual(v.json.presets.map((p) => p.work), ['Light', 'Standard', 'Extended'], 'each depth says how much work it allows, in words (no token numbers)');
+    assert.ok(v.json.presets.every((p) => !('budgetScale' in p) && !('budget' in p)), 'no token numbers in the menu');
     assert.deepEqual(v.json.focusAreas.map((f) => [f.id, f.available]), [['injection', true], ['access_control', true], ['exposed_files', true], ['headers_tls', true], ['authentication', false]]);
     assert.equal(v.json.left, 50);
     assert.deepEqual([v.json.maxStartPaths, v.json.maxSkipPaths], [10, 20]);

@@ -154,6 +154,9 @@ test('LlmProxyClient: a token for a further sandbox names it, the first sandbox 
   await c.issueToken(4, 4);
   await c.issueToken(4, 1_000_007);
   await c.issueToken(4, 900_000_001, { scan: true });
+  await c.issueToken(4, 900_000_002, { scan: true, depth: 'quick' });
+  await c.issueToken(4, 900_000_003, { scan: true, depth: 'standard' }); // standard is what the proxy assumes: not sent
+  await c.issueToken(4, 1_000_008, { depth: 'deep' }); // a depth means nothing without scan: it is not sent
   await c.revokeSandbox(4, 1_000_007);
   await c.revoke(4);
   assert.deepEqual(seen.map((x) => [x.method, x.path, x.body]), [
@@ -161,6 +164,9 @@ test('LlmProxyClient: a token for a further sandbox names it, the first sandbox 
     ['POST', '/admin/tokens', { userId: 4 }],
     ['POST', '/admin/tokens', { userId: 4, sandboxId: 1_000_007 }],
     ['POST', '/admin/tokens', { userId: 4, sandboxId: 900_000_001, scan: true }],
+    ['POST', '/admin/tokens', { userId: 4, sandboxId: 900_000_002, scan: true, depth: 'quick' }],
+    ['POST', '/admin/tokens', { userId: 4, sandboxId: 900_000_003, scan: true }],
+    ['POST', '/admin/tokens', { userId: 4, sandboxId: 1_000_008 }],
     ['DELETE', '/admin/tokens/4/1000007', undefined],
     ['DELETE', '/admin/tokens/4', undefined],
   ]);

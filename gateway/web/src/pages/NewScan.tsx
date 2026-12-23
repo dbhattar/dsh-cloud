@@ -90,7 +90,7 @@ export function NewScan({ email, isAdmin, enabled = true, sandboxUi = false }: {
                   <label key={p.id} className={clsx(styles.preset, preset === p.id && styles.presetOn)}>
                     <input type="radio" name="preset" className={styles.radio} checked={preset === p.id} onChange={() => { setPreset(p.id); setMinutes(Math.round(p.seconds / 60)); }} />
                     <span className={styles.presetName}>{p.label}</span>
-                    <span className={styles.presetTime}>{Math.round(p.seconds / 60)} min</span>
+                    <span className={styles.presetTime}>{Math.round(p.seconds / 60)} min · {p.work} work</span>
                     <span className={styles.fine}>{p.description}</span>
                   </label>
                 ))}

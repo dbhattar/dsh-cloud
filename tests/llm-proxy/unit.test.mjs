@@ -1193,3 +1193,47 @@ test('admin: a scan budget of 0 means unlimited and is never reported as spent',
     await h.close();
   }
 });
+
+test('scan budget per depth: each depth has its own budget setting; the proxy refuses at that budget, reports it, follows a policy change, and refuses nonsense', async () => {
+  const h = await harness({ env: { SCAN_JOB_TOKEN_BUDGET: '100', SCAN_JOB_TOKEN_BUDGET_QUICK: '35', SCAN_JOB_TOKEN_BUDGET_DEEP: '200', SCAN_DAILY_TOKEN_QUOTA: '0', DAILY_TOKEN_QUOTA: '0', MONTHLY_TOKEN_QUOTA: '0' } });
+  try {
+    const issue = (sandboxId, extra) => h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId, scan: true, ...extra });
+    const quick = (await (await issue(SCAN_ID, { depth: 'quick' })).json()).token;
+    const deep = (await (await issue(SCAN_ID + 1, { depth: 'deep' })).json()).token;
+    const plain = (await (await issue(SCAN_ID + 2, {})).json()).token;
+    assert.deepEqual(await (await h.adminCall(`/admin/scans/${SCAN_ID}`)).json(), { used: 0, budget: 35, exhausted: false });
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID + 1}`)).json()).budget, 200);
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID + 2}`)).json()).budget, 100, 'no depth: the Standard budget, as before');
+    assert.equal(h.store.scanDepthOf(424242), 'standard', 'an unknown scan has the Standard depth');
+    h.store.issueToken(5, Date.now(), SCAN_ID + 9, { scan: true, depth: 'bogus' }); // the store does not trust what it is given either
+    assert.equal(h.store.scanDepthOf(SCAN_ID + 9), 'standard');
+    await h.chat(quick); // each call uses 30 tokens in this harness
+    await h.chat(quick);
+    assert.equal((await h.chat(quick)).status, 429, 'the quick scan is refused past its 35');
+    for (let i = 0; i < 3; i++) assert.equal((await h.chat(deep)).status, 200, 'the deep scan is not');
+    assert.equal((await h.chat(plain)).status, 200);
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID}`)).json()).exhausted, true);
+    // The admin settings: each depth is its own policy, applied to scans already running.
+    assert.equal((await h.adminCall('/admin/policy/scanJobTokenBudgetQuick', 'PUT', { value: 10_000 })).status, 200);
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID}`)).json()).budget, 10_000);
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID + 1}`)).json()).budget, 200, 'the other depths are untouched');
+    assert.equal((await h.adminCall('/admin/policy/scanJobTokenBudgetDeep', 'PUT', { value: 20_000 })).status, 200);
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID + 1}`)).json()).budget, 20_000);
+    assert.equal((await h.adminCall('/admin/policy/scanJobTokenBudgetDeep', 'PUT', { value: 0 })).status, 400, '0 (unlimited) needs a confirmation, as for the other limits');
+    assert.equal((await h.adminCall('/admin/policy/scanJobTokenBudgetDeep', 'PUT', { value: 0, confirm: true })).status, 200);
+    assert.equal((await (await h.adminCall(`/admin/scans/${SCAN_ID + 1}`)).json()).exhausted, false, 'unlimited for that depth');
+    for (const bad of ['fast', 'QUICK', '', null, true, 2, [], {}, 'quick ']) assert.equal((await issue(SCAN_ID + 3, { depth: bad })).status, 400, `depth ${JSON.stringify(bad)}`);
+    assert.equal((await h.adminCall('/admin/tokens', 'POST', { userId: 5, sandboxId: SCAN_ID + 3, depth: 'deep' })).status, 400, 'a depth only for a scan');
+    assert.equal(h.logs.filter((l) => l.includes('"event":"token.issue"') && l.includes('"depth":"quick"')).length, 1, 'the audit trail names the depth');
+    assert.ok(h.logs.every((l) => !l.includes(quick) && !l.includes(deep)));
+  } finally { await h.close(); }
+});
+
+test('scan budget settings: the daily scan allowance may not be below the largest per-scan budget, whichever depth it is', async () => {
+  const { crossCheck } = await import('../../llm-proxy/src/policy.js');
+  const base = { dailyTokenQuota: 0, monthlyTokenQuota: 0, scanJobTokenBudget: 3_000_000, scanJobTokenBudgetQuick: 1_000_000, scanJobTokenBudgetDeep: 6_000_000 };
+  assert.match(crossCheck({ ...base, scanDailyTokenQuota: 5_000_000 }), /daily scan allowance/, 'below the Deep budget');
+  assert.equal(crossCheck({ ...base, scanDailyTokenQuota: 6_000_000 }), null);
+  assert.equal(crossCheck({ ...base, scanDailyTokenQuota: 0 }), null);
+  assert.equal(crossCheck({ ...base, scanJobTokenBudgetDeep: 0, scanDailyTokenQuota: 3_000_000 }), null, 'an unlimited depth is not compared');
+});
