@@ -81,6 +81,7 @@ services:
       GA_MEASUREMENT_ID: ${GA_MEASUREMENT_ID:-} # Google Analytics 4 id (G-XXXX) for page views on the sign-in, dashboard and workspace pages; empty = off (docs/analytics.md)
       SANDBOX_WRITES_PER_MINUTE: ${SANDBOX_WRITES_PER_MINUTE:-30} # creates, renames, deletes and switches one account may make per minute; 0 = no limit
       ENABLED_KINDS: ${ENABLED_KINDS:-} # other kinds of sandbox people may create (common/kinds.js); empty = the harness only
+      SANDBOX_UI: ${SANDBOX_UI:-} # true = show the sandbox pages (dashboard, create form, workspace); off by default, the product people see is scanning (docs/design-scan-ui.md)
       SCANS_ENABLED: ${SCANS_ENABLED:-} # true = managed scans of verified domains (docs/design-scan-service.md): one throwaway ARTEX instance per scan. Needs ARTEX in ENABLED_KINDS. Off by default
       SCANS_PER_DAY: ${SCANS_PER_DAY:-} # scans one account may start in 24 hours (default 3)
       SCAN_MAX_SECONDS: ${SCAN_MAX_SECONDS:-} # longest time limit a scan may be given (default 3600)

@@ -42,7 +42,7 @@ test('migration: a database from before the welcome existed gets the column and 
 async function gateway(extra = {}) {
   const store = new Store(':memory:');
   const uid = store.createUser('u@example.com', 'x');
-  const cfg = loadConfig({ ...base, ...extra });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, ...extra });
   const manager = new SandboxManager({ runner: { diskUsage: async () => [] }, cfg, log: () => {} });
   const server = createGateway({ cfg, store, manager, log: () => {} });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

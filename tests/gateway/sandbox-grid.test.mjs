@@ -13,7 +13,7 @@ async function world() {
   const store = new Store(':memory:');
   const uid = store.createUser('grid@example.com', hashPassword('a-long-password-1'));
   store.setKindAccess('grid@example.com', 'artex', true);
-  const cfg = { ...loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' }), enabledKinds: ['dsh', 'artex'] };
+  const cfg = { ...loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' }), enabledKinds: ['dsh', 'artex'] };
   const manager = new SandboxManager({ runner: { diskUsage: async () => [], list: async () => [], info: async () => null }, cfg, log: () => {} });
   const server = createGateway({ cfg, store, manager, log: () => {} });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

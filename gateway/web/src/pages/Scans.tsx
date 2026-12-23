@@ -1,6 +1,7 @@
 import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BrandWordmark } from '../BrandWordmark.tsx';
+import { HeaderNav, NotEnabled } from '../HeaderNav.tsx';
 import { Button, ErrorNote } from '../controls.tsx';
 import styles from './Scans.module.css';
 
@@ -36,7 +37,7 @@ async function call(method: string, url: string, body?: unknown): Promise<{ ok: 
 }
 
 /** Managed scans of the account's verified domains: start one, watch it, read what it found. Only systems the person has proved they control. */
-export function Scans({ email }: { email: string }) {
+export function Scans({ email, enabled = true, sandboxUi = true }: { email: string; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
   const [view, setView] = useState<ScanView | null>(null);
   const [domainId, setDomainId] = useState<number | ''>('');
   const [profile, setProfile] = useState('');
@@ -60,7 +61,7 @@ export function Scans({ email }: { email: string }) {
     if (r.ok && r.view) { adopt(r.view); setError(null); } else if (r.error) setError(r.error);
   }, [adopt]);
   const anyActive = view?.scans.some((s) => ACTIVE.includes(s.status)) ?? false;
-  useEffect(() => { live.current = true; void load(); return () => { live.current = false; }; }, [load]);
+  useEffect(() => { live.current = true; if (enabled) void load(); return () => { live.current = false; }; }, [load, enabled]);
   useEffect(() => {
     if (!anyActive) return;
     const t = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, REFRESH_MS);
@@ -105,11 +106,24 @@ export function Scans({ email }: { email: string }) {
   };
 
   const chosen = view?.profiles.find((p) => p.id === profile);
+  if (!enabled) {
+    return (
+      <div className={styles.page}>
+        <header className={styles.bar}>
+          <BrandWordmark size={16} className={styles.brand} />
+          <HeaderNav sandboxUi={sandboxUi} current="scans" className={styles.back} />
+          <span className={styles.email}>{email}</span>
+          <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
+        </header>
+        <main className={styles.main}><NotEnabled className={styles.empty} titleClass={styles.emptyTitle} fineClass={styles.fine} /></main>
+      </div>
+    );
+  }
   return (
     <div className={styles.page}>
       <header className={styles.bar}>
         <BrandWordmark size={16} className={styles.brand} />
-        <a className={styles.back} href="/gw/sandboxes">← Sandboxes</a>
+        <HeaderNav sandboxUi={sandboxUi} current="scans" className={styles.back} />
         <span className={styles.email}>{email}</span>
         <form method="post" action="/gw/logout"><Button variant="outline" className={styles.signout}>Sign out</Button></form>
       </header>

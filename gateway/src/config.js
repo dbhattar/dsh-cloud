@@ -62,6 +62,9 @@ export function loadConfig(env = process.env) {
     maxSandboxesPerUser: int('MAX_SANDBOXES_PER_USER', 25), // how many one person may create; 0 = no cap
     gaMeasurementId: gaId(env.GA_MEASUREMENT_ID), // Google Analytics 4 id (G-XXXX) for page views on the sign-in, dashboard and workspace pages; empty = no analytics (docs/analytics.md)
     sandboxWritesPerMinute: int('SANDBOX_WRITES_PER_MINUTE', 30), // creates, renames, deletes and switches one account may make per minute; 0 = no limit
+    // The sandbox pages (dashboard, create form, workspace shell, their links). Off unless SANDBOX_UI=true: the product people see is scanning (docs/design-scan-ui.md).
+    // Only the pages are hidden: the sandbox API, manager and runner calls are untouched, so turning it on restores today's UI exactly.
+    sandboxUi: env.SANDBOX_UI === 'true',
     // Managed scans (docs/design-scan-service.md). Off unless SCANS_ENABLED=true; then the gateway uses the runner to make one throwaway ARTEX instance per scan (scan-backend.js).
     scansEnabled: env.SCANS_ENABLED === 'true', // off unless the operator turns managed scans on (needs ARTEX in ENABLED_KINDS and the llm-proxy)
     scansPerDay: int('SCANS_PER_DAY', 3), // scans one account may start in 24 hours

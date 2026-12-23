@@ -25,7 +25,7 @@ test('cards: Stop and Restart appear for a running sandbox only, need a second c
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
   const running = new Set();
   const stops = [];
   const runner = { diskUsage: async () => [], list: async () => [], remove: async () => {}, info: async (id) => (running.has(id) ? { running: true } : null), stop: async (id) => { stops.push(id); running.delete(id); } };

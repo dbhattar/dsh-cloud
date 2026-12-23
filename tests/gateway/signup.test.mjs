@@ -39,7 +39,7 @@ test('inviteStatus tells the four states apart, and trims what was pasted', () =
 
 async function gateway(extra = {}) {
   const store = new Store(':memory:');
-  const cfg = { ...loadConfig({ ...base, ...extra }) };
+  const cfg = { ...loadConfig({ SANDBOX_UI: 'true', ...base, ...extra }) };
   const server = createGateway({ cfg, store, manager: { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: () => Promise.resolve(), status: () => ({}) }, log: () => {} });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;

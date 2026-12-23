@@ -48,13 +48,13 @@ export function sandboxesPage({ email, workspaceName = 'Workspace' }) {
 }
 
 /** Authenticated top-level page: the domains an account declares and proves it controls (web/src/pages/Domains.tsx); data from /gw/api/domains. */
-export function domainsPage({ email }) {
-  return render('Your domains', { page: 'domains', email });
+export function domainsPage({ email, enabled = true, sandboxUi = true }) {
+  return render('Your domains', { page: 'domains', email, enabled, sandboxUi });
 }
 
 /** Authenticated top-level page: managed security scans of the account's verified domains (web/src/pages/Scans.tsx); data from /gw/api/scans. */
-export function scansPage({ email }) {
-  return render('Your scans', { page: 'scans', email });
+export function scansPage({ email, enabled = true, sandboxUi = true }) {
+  return render('Your scans', { page: 'scans', email, enabled, sandboxUi });
 }
 
 /**
@@ -62,8 +62,8 @@ export function scansPage({ email }) {
  * the code; `next` is a vetted path to return to after signing in; `email` refills the form after a failure; `mode` picks which
  * form leads ('signup' for an invite link).
  */
-export function loginPage({ error, notice, canReset = false, canJoinWaitlist = false, allowSignup, inviteRequired = false, invite = null, next = null, email = null, mode = 'login' }) {
-  return render('Sign in', { page: 'login', error, notice, canReset: !!canReset, canJoinWaitlist: !!canJoinWaitlist, allowSignup: !!allowSignup, inviteRequired: !!inviteRequired, invite, next, email, mode });
+export function loginPage({ error, notice, canReset = false, canJoinWaitlist = false, allowSignup, inviteRequired = false, invite = null, next = null, email = null, mode = 'login', product = 'workspace' }) {
+  return render('Sign in', { page: 'login', product, error, notice, canReset: !!canReset, canJoinWaitlist: !!canJoinWaitlist, allowSignup: !!allowSignup, inviteRequired: !!inviteRequired, invite, next, email, mode });
 }
 
 /** Ask for a reset link (/gw/forgot). `available` is false when no mail is set up; `sent` is the one answer to every request. */

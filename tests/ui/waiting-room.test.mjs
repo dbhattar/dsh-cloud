@@ -25,7 +25,7 @@ test('in line: the page says so, with the place, the time waited and the limit, 
   if (!browser) return t.skip(why);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
   const store = new Store(':memory:');
   let snapshot = { state: 'starting', stages: STAGES, stage: 1, resumed: false, elapsedMs: 5000, error: undefined, problem: null, notice: null, queue: { position: 3, total: 4, waitedSeconds: 75, maxSeconds: 600 } };
   const manager = { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: async () => ({}), status: () => snapshot, limits: async () => null };

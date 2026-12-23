@@ -90,7 +90,7 @@ test('welcome: shown once to a new user with the real limits, closes with Got it
   const port = await new Promise((r) => { const sv = net.createServer().listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => r(p)); }); });
   const base = `http://127.0.0.1:${port}`;
   const store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', IDLE_SECONDS: '1800', MAX_BUSY_SECONDS: '7200', MAX_RUN_SECONDS: '28800', MAX_DISK_MB: '2048', WORKSPACE_NAME: 'Workspace' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', IDLE_SECONDS: '1800', MAX_BUSY_SECONDS: '7200', MAX_RUN_SECONDS: '28800', MAX_DISK_MB: '2048', WORKSPACE_NAME: 'Workspace' });
   const manager = new SandboxManager({ runner: { diskUsage: async () => [], info: async () => null, list: async () => [] }, cfg, log: () => {} });
   const server = createGateway({ cfg, store, manager, log: () => {} });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
@@ -140,7 +140,7 @@ test('curation applies to the harness page on the frame\'s first load, not only 
   const port = await new Promise((r) => { const sv = net.createServer().listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => r(p)); }); });
   const base = `http://127.0.0.1:${port}`;
   const store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', WORKSPACE_NAME: 'Studio' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', WORKSPACE_NAME: 'Studio' });
   // The sandbox is already running, so the very first thing the frame loads is the harness itself.
   const manager = { touch() {}, releaseUserHold() {}, ready: async () => ({ host: '127.0.0.1', port: harness.address().port, cookie: 'k=v' }), ensure: async () => ({}), status: () => ({}), limits: async () => ({ workspace: { state: 'running' }, tokens: null, storage: null, run: null, problem: null, warnings: [] }) };
   const server = createGateway({ cfg, store, manager, log: () => {} });

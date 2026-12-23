@@ -54,7 +54,7 @@ test('validation: whole numbers inside the bounds, 0 only where it means off and
 
 test('policies: defaults come from the environment, overrides are stored and applied in place, survive a restart, reset restores', () => {
   const store = new Store(':memory:');
-  const cfg = loadConfig({ ...base, IDLE_SECONDS: '1200' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, IDLE_SECONDS: '1200' });
   const p = createPolicies({ cfg, store });
   p.load();
   const row = (key) => p.list().find((x) => x.key === key);
@@ -65,7 +65,7 @@ test('policies: defaults come from the environment, overrides are stored and app
   assert.deepEqual(p.set('allowSignup', true, { confirmed: true }), { ok: true, from: false, to: true });
   assert.equal(cfg.allowSignup, true);
   // A new start: same database, same environment.
-  const cfg2 = loadConfig({ ...base, IDLE_SECONDS: '1200' });
+  const cfg2 = loadConfig({ SANDBOX_UI: 'true', ...base, IDLE_SECONDS: '1200' });
   createPolicies({ cfg: cfg2, store }).load();
   assert.deepEqual([cfg2.idleSeconds, cfg2.allowSignup], [600, true], 'an override outlives a restart, a boolean too');
   assert.deepEqual(p.reset('idleSeconds'), { ok: true, from: 600, to: 1200 });
@@ -81,7 +81,7 @@ test('policies: defaults come from the environment, overrides are stored and app
 });
 
 test('policies: the busy cap cannot be set below the idle time, nor the idle time above the busy cap', () => {
-  const cfg = loadConfig({ ...base, IDLE_SECONDS: '1800', MAX_BUSY_SECONDS: '7200' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, IDLE_SECONDS: '1800', MAX_BUSY_SECONDS: '7200' });
   const p = createPolicies({ cfg, store: new Store(':memory:') });
   p.load();
   assert.equal(p.set('maxBusySeconds', 900).error, 'conflict');

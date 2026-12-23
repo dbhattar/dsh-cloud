@@ -1,0 +1,107 @@
+# Design: a scan-first product UI
+
+Written 2026-12-23. **Status: design approved by the owner; slice P0 is built (branch `feature/scan-ui-hide-sandboxes`), P1 to P4 are not started.** Claims are marked **(read)** (read in source, not run), **(live)** (seen in the Lima live check) or **(assumed)**.
+
+Related: [design-scan-service.md](design-scan-service.md) (the scan service this UI sits on), [design-verified-domains.md](design-verified-domains.md) (which targets an account may scan), [research-artex.md](research-artex.md) (the tool, and the live check of 2026-12-23).
+
+## Why
+
+The managed scan service (slices S0 to S4) works end to end but is reached through the old sandbox dashboard as one extra link, with two fixed scan types and a time box. The owner wants the product to be the scan service:
+
+1. Remove the sandbox creation flow, and every sandbox page, from what a person sees. **The sandbox code, API and data are not changed**; the pages are only hidden, and reversibly.
+2. Update the login page for the new focus.
+3. A UI to **customize a scan** against the person's verified domains.
+4. A UI to **manage scans and visualize results**.
+
+Decisions taken with the owner: Scans is home and there is no sandbox UI at all; hiding is a configuration switch, off by default; customization covers presets and focus areas (fixed menus), scope (start paths, paths to skip), an email when a scan finishes, and a test-account login for authenticated scans.
+
+## What the code does today (read)
+
+- Login and sign-up redirect to the sandbox dashboard (`/gw/sandboxes`) in `gateway/src/server.js`, as do `/gw/domains` and `/gw/scans` for accounts that cannot use them. A top-level browser navigation to `/` returns the workspace shell (`appShellPage`); `Domains.tsx` and `Shell.tsx` link back to the dashboard.
+- The login card (`gateway/web/src/pages/Login.tsx`) explains "What is a sandbox?" with four facts and a screenshot.
+- Scans: `Scans.tsx` is one page (form, cards, expandable findings); the API is under `/gw/api/scans`; `buildTask` takes a host, one of two profiles and a time limit. Findings are sanitised and stored (`scan-findings.js`, `scan_findings`).
+- Mail has `taskFinished` for workspaces; there is no scan mail.
+- The live check found two things this design uses: ARTEX stays `running` after the job's token budget is spent, so the scan idles until its time limit; and the task names `https://HOST`, so a domain that does not serve HTTPS yields nothing **(live)**.
+
+## Slices
+
+One branch and pull request each, in this order.
+
+### P0. Hide the sandbox UI, a new home, a new login
+
+- **Switch:** `SANDBOX_UI` (`cfg.sandboxUi`), on only when exactly `true`, off by default. Passed through the compose file, `.env.example` and `gateway/README.md`.
+- **Off:** sign-in and sign-up land on the scans page; `GET /gw/sandboxes` and a browser page navigation to the workspace answer `303` to it, before anything about the sandbox is touched; no page links to the dashboard; the domains and scans pages show a plain "not enabled for your account" notice instead of redirecting (the dashboard they used to redirect to is gone). **Not touched:** `/gw/api/sandboxes*`, `SandboxManager`, the runner calls, the proxy of non-page requests, the admin pages.
+- **On:** today's behaviour exactly; a test pins it.
+- **A UI switch, not a permission:** a script holding a session can still call the sandbox API. Nothing here removes that ability.
+- **Login:** `product: 'scans'` when the switch is off. The aside "What is a sandbox?" becomes "How scanning works" with four plain facts (only your own domains; nothing to install, each scan in a throwaway environment deleted afterwards; results you can read and keep; careful by design, the scanner reaches only the chosen domain and site text is treated as untrusted). Sign-in and sign-up subtitles speak of scanning. The screenshot of the dashboard is dropped until P1 has a page worth showing. The wordmark stays; a brand rename is the owner's separate decision.
+
+### P1. App shell, overview, scan list, scan detail with visualisation
+
+```mermaid
+flowchart LR
+  L[Login] --> O[Overview]
+  O --> D[Domains<br/>add, verify]
+  O --> N[New scan]
+  O --> S[Scans list]
+  S --> X[Scan detail<br/>progress, results]
+  N --> X
+  X --> N
+```
+
+One shared app shell: a top bar with **Overview, Domains, Scans**, the account menu on the right (email, sign out), collapsing to a menu on a phone.
+
+- **Overview** (`/gw/overview`): a card per domain (verified or pending, last scan date, a severity bar of the latest scan, a **Scan** button); recent scans; an empty state that walks the three steps (add a domain, verify it, run a scan) with the first undone step highlighted. An account without the ARTEX grant gets a plain notice.
+- **Scans** (`/gw/scans`): a table (domain, depth, status, started, duration, severity bar, actions) with domain and status filters and a **New scan** button; rows refresh every 5 seconds while a scan is active.
+- **Scan detail** (`/gw/scans/:id`) is the dedicated results page. A scan in the list or on the overview is a row with its counts and a **View results** link to it; the expandable findings list inside a scan card (built in S3) is removed, so results are never squeezed into a card:
+  - a header with domain, depth, status and a five-step timeline (queued, starting, running, collecting, done); **Cancel** (two clicks) while active; **Scan again** and **Download** when over;
+  - progress while active: elapsed against the time limit, and tokens against the scan budget (P2 supplies the second; until then time only);
+  - results: a **risk summary** (one stacked severity bar and counts), a **by-class** bar chart, and a **findings table** with severity chips as filters, a class filter, search and sort; selecting a row opens a side panel (summary, evidence with a copy button, masked values shown as `[redacted]`, affected assets, status and verification) under the standing notice that the text is unverified and was written by the site and a model;
+  - charts are hand-built SVG and CSS, no library; colour and accessibility follow the `dataviz` guidance (never colour alone: every mark carries the severity word; every chart has a table equivalent; dark mode through the existing `dsw` tokens);
+  - plain empty and failure states: no findings ("Nothing was found. That is not proof there is nothing to find"), stopped by time, budget or cancel (partial results kept), failed with the existing reason text.
+- **API:** `summary` (counts by severity and class) added to `/findings`; a new `GET /gw/api/overview` (domains with their latest scan summary, recent scans); all owner-scoped, with the same 404 for another account's id as for an unknown one.
+- **Pages:** `/gw/overview`, `/gw/scans/new`, `/gw/scans/:id` serve the same React shell, signed in only.
+
+### P2. Customize a scan
+
+`/gw/scans/new` is one page with sections and a summary rail that stays in view, not a multi-page wizard.
+
+1. **Target:** a domain select, a link to add one, and a note that the domain must serve HTTPS **(live)**.
+2. **Depth:** three preset cards, **Quick** (10 min, surface check), **Standard** (30 min, the default) and **Deep** (60 min); the time can be tuned under "Advanced". A preset sets the time limit and the coverage profile.
+3. **What to look at:** checkboxes, all on except authentication: injection and input handling; access control; exposed files and configuration; security headers and TLS; authentication and sessions (needs a test account). Each maps to a fixed sentence owned by the gateway (`FOCUS_AREAS`, beside `SCAN_PROFILES`). Nothing the person types is involved.
+4. **Scope:** "Start from" paths (up to 10) and "Do not touch" paths (up to 20), validated as plain URL paths on the chosen host (`/^\/[A-Za-z0-9._~!$&'()*+,;=:@%\/-]{0,200}$/`, no `..`, no scheme, no host, no control characters), normalised and de-duplicated, written into the goal as a quoted list. **The page says what this is:** "The scanner is asked to avoid these paths. It is not a hard block: only the domain itself is enforced." The single-host egress rule is the real boundary; skipping a path is advisory.
+5. **Access (optional):** "Scan while signed in", with a test account from P3; disabled with "coming soon" until the ARTEX side is verified.
+6. **Notify:** "Email me when it finishes", on by default.
+
+The rail shows the choices, the time, "2 of 3 scans left today" and **Start scan**; refusals (busy, daily limit, queue full) appear in place.
+
+**Backend:** `scans.options` (JSON text, validated, size-capped, unknown keys refused) and `notify`, added to old databases in place; `buildTask(host, profile, timeout, options)`; `submit` validates and audits once (counts, not the paths); the `profile` column stays, derived from preset and focus, so a rollback still reads old rows.
+
+**Budget stop** (from the live check): an llm-proxy admin call `GET /admin/scans/:sandboxId` returns a job's tokens and budget; `ScanManager.tick` reads it for running scans and, when the budget is spent, ends the scan as `stopped` with a new reason `budget`, collecting the partial findings. The same numbers feed the detail page's progress bar.
+
+**Email:** `mail.scanFinished(userId, scan)` with a new template (counts and a link), sent once per scan from the single place that ends it, honouring the account's mail opt-out and the mailer's on/off; the manager gets an `onFinished` hook as `SandboxManager.onAgentFinished` does.
+
+**Attack review.** This is the first time person-written text reaches the scanner. Each path is validated, capped, never holds a scheme or host, and sits in the goal inside a fixed sentence as data; a hostile path cannot name another host because the egress proxy still allows one; counts and sizes are capped; the write rate limit and the daily limit apply unchanged; refusals are audited once. Still open after it is built: that the focus sentences and paths actually change what ARTEX tests **(assumed; measure on Lima with the owner's go-ahead)**.
+
+### P3. Credentials for authenticated scans: storage and form
+
+- Table `scan_credentials` (account, domain, label, username, encrypted secret, created). AES-256-GCM, key derived from the runner secret family with its own label, as the instance password is. The secret is **write-only**: no route returns it, it shows masked, can be replaced and deleted; ownership by account and domain; a per-account cap; audit events without values; never in logs, exports or errors.
+- UI: "Test accounts" on the domain card and in the New scan "Access" section (add, list masked, delete with a confirm).
+- **Scanning with them stays off in this slice.** How ARTEX takes a login (its credential handling, the `auth_access` coverage profile) is not known and needs a spike like the earlier ones (Lima, throwaway `spk-*` objects, with the owner's go-ahead). Until it is written up, "Scan while signed in" shows "coming soon".
+
+### P4. Trends and comparison (optional)
+
+A stable fingerprint per finding (hash of class, normalised title and first asset), stored with it; the detail page marks **New, Still present, Not seen this time** against the previous scan of the same domain, and the domain card shows a small trend of high plus critical findings over its last scans. The wording says scans are not deterministic, so "not seen" is not "fixed". A retest of one finding stays out: it would put text written by the site into the next goal.
+
+## Reused
+
+`SCAN_PROFILES`, `buildTask`, `ScanManager` and its audit and rate-limit patterns; `scanItem`, `scanView` and the route block in `server.js`; `scan-findings.js`; the React controls and the `dsw` tokens; the polling pattern in `Scans.tsx`; `mail-flows.js`, `mail-templates.js`; `tests/ui/browser.mjs`; `LlmProxyClient` and the llm-proxy admin routes.
+
+## Verification (per slice)
+
+`tests/run.sh unit` and mutation checks (each defence fails its test when removed); Playwright as a fresh user with the screenshots looked at, in light and dark and at phone width; keyboard-only use for the forms. The Docker phase suites are needed only where compose files or the llm-proxy admin API change (P2): run the proxy unit tests and `sh -n`, and say so if the Docker suites are skipped.
+
+## Open points for the owner
+
+- **Brand:** the wordmark says "Framewrite Workspace", and titles and mails say workspace; a rename is separate.
+- **Access:** whether the ARTEX grant (`scripts/kinds.sh grant`) stays how accounts get scanning, or becomes a default for every account.
+- **Presets:** the default depths and the token budget per preset (today one budget for every scan).

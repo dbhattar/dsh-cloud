@@ -15,9 +15,9 @@ const DEMO = Object.freeze({ id: 'demo', label: 'Demo', description: 'A second k
 
 test('ENABLED_KINDS: the harness kind is always on, unknown names refuse to start, the default is the harness only', () => {
   assert.deepEqual(loadConfig(base).enabledKinds, ['dsh']);
-  assert.deepEqual(loadConfig({ ...base, ENABLED_KINDS: '' }).enabledKinds, ['dsh']);
-  assert.deepEqual(loadConfig({ ...base, ENABLED_KINDS: ' dsh , dsh' }).enabledKinds, ['dsh']);
-  for (const bad of ['nope', 'dsh,nope', '__proto__', 'DSH']) assert.throws(() => loadConfig({ ...base, ENABLED_KINDS: bad }), /ENABLED_KINDS names .* not a sandbox kind/, bad);
+  assert.deepEqual(loadConfig({ SANDBOX_UI: 'true', ...base, ENABLED_KINDS: '' }).enabledKinds, ['dsh']);
+  assert.deepEqual(loadConfig({ SANDBOX_UI: 'true', ...base, ENABLED_KINDS: ' dsh , dsh' }).enabledKinds, ['dsh']);
+  for (const bad of ['nope', 'dsh,nope', '__proto__', 'DSH']) assert.throws(() => loadConfig({ SANDBOX_UI: 'true', ...base, ENABLED_KINDS: bad }), /ENABLED_KINDS names .* not a sandbox kind/, bad);
 });
 
 function fakeRunner() {
@@ -50,7 +50,7 @@ async function setup({ enabled = ['dsh'], ...extra } = {}) {
   const demoWeb = await sandboxWeb('demo');
   const kinds = { ...KINDS, demo: { ...DEMO, port: demoWeb.address().port } };
   // enabledKinds is set directly: loadConfig only knows the real registry, which has no second kind.
-  const cfg = { ...loadConfig({ ...base, ...extra }), sandboxPort: harnessWeb.address().port, enabledKinds: enabled };
+  const cfg = { ...loadConfig({ SANDBOX_UI: 'true', ...base, ...extra }), sandboxPort: harnessWeb.address().port, enabledKinds: enabled };
   const store = new Store(':memory:');
   const uid = store.createUser('one@example.com', 'h');
   const runner = fakeRunner();

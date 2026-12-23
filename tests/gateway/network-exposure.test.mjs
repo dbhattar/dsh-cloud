@@ -22,9 +22,9 @@ const read = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8')
 
 function make(env) {
   const store = new Store(':memory:');
-  const server = createGateway({ cfg: loadConfig({ ...base, ...env }), store, manager: { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: async () => ({}), status: () => ({}) }, log: () => {}, audit: new Audit({ store, log: () => {} }) });
+  const server = createGateway({ cfg: loadConfig({ SANDBOX_UI: 'true', ...base, ...env }), store, manager: { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: async () => ({}), status: () => ({}) }, log: () => {}, audit: new Audit({ store, log: () => {} }) });
   servers.push(server);
-  return { server, store, cfg: loadConfig({ ...base, ...env }) };
+  return { server, store, cfg: loadConfig({ SANDBOX_UI: 'true', ...base, ...env }) };
 }
 const viaSocket = (socketPath, path, headers = {}, method = 'GET', body) => new Promise((resolve, reject) => {
   const req = http.request({ socketPath, path, method, headers }, (res) => { let t = ''; res.on('data', (d) => (t += d)); res.on('end', () => resolve({ status: res.statusCode, text: t })); });

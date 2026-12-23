@@ -58,7 +58,7 @@ function fakeRunner() {
 async function setup({ resolver } = {}) {
   const art = await fakeArtex();
   const kinds = { ...KINDS, artex: { ...KINDS.artex, port: art.port } };
-  const cfg = loadConfig({ ...base, ENABLED_KINDS: 'dsh,artex' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, ENABLED_KINDS: 'dsh,artex' });
   const store = new Store(':memory:');
   const uid = store.createUser('alice@example.com', hashPassword('a-long-password-1'));
   const other = store.createUser('bob@example.com', hashPassword('a-long-password-1'));
@@ -189,7 +189,7 @@ async function apiWorld({ failSync = false } = {}) {
   const store = new Store(':memory:');
   const a = store.createUser('alice@example.com', hashPassword('a-long-password-1'));
   store.setKindAccess('alice@example.com', 'artex', true);
-  const cfg = loadConfig({ ...base, ENABLED_KINDS: 'dsh,artex' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, ENABLED_KINDS: 'dsh,artex' });
   const synced = [];
   const manager = new SandboxManager({ runner: { diskUsage: async () => [], list: async () => [], info: async () => null }, cfg, log: () => {}, volumeKeyOf: () => '', ownerOf: (id) => id, sandboxIdsOf: (u) => [u] });
   manager.syncEgress = async (owner, opts) => { synced.push([owner, opts]); if (failSync) throw new Error('runner unreachable'); return { restarted: [owner], deferred: [] }; };

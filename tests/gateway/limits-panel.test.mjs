@@ -9,7 +9,7 @@ import { createGateway } from '../../gateway/src/server.js';
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' };
 const MB = 1024 * 1024;
 // START_TIMEOUT_SECONDS is short so the paths that really try to start a sandbox fail fast (there is nothing to answer in a unit test).
-const cfgOf = (extra = {}) => loadConfig({ ...base, MAX_RUN_SECONDS: '3600', MAX_DISK_MB: '100', DISK_CHECK_SECONDS: '300', START_TIMEOUT_SECONDS: '1', ...extra });
+const cfgOf = (extra = {}) => loadConfig({ SANDBOX_UI: 'true', ...base, MAX_RUN_SECONDS: '3600', MAX_DISK_MB: '100', DISK_CHECK_SECONDS: '300', START_TIMEOUT_SECONDS: '1', ...extra });
 const usage = (dayUsed) => ({ userId: 1, day: { used: dayUsed, limit: 1000, resetsAt: '2026-06-11T00:00:00.000Z' }, month: { used: 100, limit: 10000, resetsAt: '2026-07-01T00:00:00.000Z' }, exhausted: dayUsed >= 1000, blockedBy: dayUsed >= 1000 ? 'day' : null, global: { used: 5, limit: 9, exhausted: false, resetsAt: '2026-06-11T00:00:00.000Z' } });
 
 function fakeRunner(state = {}) {

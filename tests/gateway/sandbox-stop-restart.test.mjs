@@ -16,7 +16,7 @@ async function world(env = {}) {
   const b = store.createUser('bob@example.com', hashPassword('a-long-password-1'));
   const running = new Set();
   const stopped = [];
-  const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '100', ...env });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '100', ...env });
   const runner = {
     diskUsage: async () => [], list: async () => [], remove: async () => {},
     info: async (id) => (running.has(id) ? { running: true } : null),

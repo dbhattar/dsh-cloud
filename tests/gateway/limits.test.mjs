@@ -8,7 +8,7 @@ import { SandboxManager } from '../../gateway/src/sandbox.js';
 import { createGateway } from '../../gateway/src/server.js';
 
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' };
-const cfgOf = (extra = {}, port = 3080) => ({ ...loadConfig({ ...base, ...extra }), sandboxPort: port });
+const cfgOf = (extra = {}, port = 3080) => ({ ...loadConfig({ SANDBOX_UI: 'true', ...base, ...extra }), sandboxPort: port });
 
 /** In-memory runner: containers by user id with running/startedAt; records stops. */
 function fakeRunner(initial = {}) {
@@ -46,11 +46,11 @@ test('D1 config: the disk limit is on by default in code (2048 MB; 0 turns it of
   assert.equal(c.maxRunningSandboxes, 0);
   assert.equal(c.maxRunSeconds, 0);
   assert.equal(c.maxDiskMb, 2048, 'a deployment that does not copy the compose file must not run with no quota');
-  assert.equal(loadConfig({ ...base, MAX_DISK_MB: '0' }).maxDiskMb, 0);
+  assert.equal(loadConfig({ SANDBOX_UI: 'true', ...base, MAX_DISK_MB: '0' }).maxDiskMb, 0);
   assert.equal(c.maxTotalDiskMb, 0);
   assert.equal(c.allowSignup, false);
-  assert.equal(loadConfig({ ...base, ALLOW_SIGNUP: 'true' }).allowSignup, true);
-  assert.equal(loadConfig({ ...base, MAX_RUNNING_SANDBOXES: '5' }).maxRunningSandboxes, 5);
+  assert.equal(loadConfig({ SANDBOX_UI: 'true', ...base, ALLOW_SIGNUP: 'true' }).allowSignup, true);
+  assert.equal(loadConfig({ SANDBOX_UI: 'true', ...base, MAX_RUNNING_SANDBOXES: '5' }).maxRunningSandboxes, 5);
 });
 
 test('D1 capacity: with the waiting room off, a newcomer is refused with a clear message when full and nobody is idle long enough', async () => {
