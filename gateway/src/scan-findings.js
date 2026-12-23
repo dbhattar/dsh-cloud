@@ -97,6 +97,13 @@ export function tally(findings) {
   return t;
 }
 
+/** Counts by class, most common first (then by name), for the results page's chart. An empty class is 'unclassified'. */
+export function tallyClasses(findings) {
+  const m = new Map();
+  for (const f of findings) m.set(f.vulnclass || 'unclassified', (m.get(f.vulnclass || 'unclassified') ?? 0) + 1);
+  return [...m].map(([vulnclass, count]) => ({ vulnclass, count })).sort((a, b) => b.count - a.count || a.vulnclass.localeCompare(b.vulnclass));
+}
+
 const ISO = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : null);
 
 /** The JSON export: what the page shows, plus the scan's own facts. */

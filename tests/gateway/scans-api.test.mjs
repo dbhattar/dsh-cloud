@@ -242,3 +242,43 @@ test('a download is a file, not a page: a fixed name, no HTML type, no sniffing,
     for (const p of ['/findings/1', '/export/x', '/findings%2f..', '/nope']) assert.notEqual((await w.call('GET', `/gw/api/scans/${scan.id}${p}`, { cookie: w.jar.a })).status, 200, p);
   } finally { w.close(); }
 });
+
+// ---- the pages of the scan app (slice P1) ----
+
+test('findings carry a count by class, unclassified for an empty class, most common first', async () => {
+  const w = await world();
+  try {
+    w.verified(w.a, 'a.example.org');
+    const scan = w.store.createScan(w.a, { domain: 'a.example.org', profile: 'web_api', timeoutSeconds: 600 }, Date.now());
+    const f = (vulnclass) => ({ severity: 'low', name: 'n', vulnclass, summary: '', evidence: '', status: 'open', verification: 'unknown', assets: [] });
+    w.store.saveFindings(scan.id, [f('xss'), f('info_disclosure'), f(''), f('info_disclosure')]);
+    const r = await w.call('GET', `/gw/api/scans/${scan.id}/findings`, { cookie: w.jar.a });
+    assert.deepEqual(r.json.byClass, [{ vulnclass: 'info_disclosure', count: 2 }, { vulnclass: 'unclassified', count: 1 }, { vulnclass: 'xss', count: 1 }]);
+  } finally { w.close(); }
+});
+
+test('the pages /gw/overview and /gw/scans/ID: signed out goes to sign-in, an account without ARTEX gets the notice page, a hostile id is a plain 404, the id is not looked up', async () => {
+  const w = await world({ env: { SANDBOX_UI: 'false' } });
+  try {
+    for (const path of ['/gw/overview', '/gw/scans/5']) {
+      const out = await w.call('GET', path);
+      assert.equal(out.status, 303, path);
+      assert.match(out.headers.location, /^\/gw\/login\?next=/);
+    }
+    const ok = await w.call('GET', '/gw/scans/5', { cookie: w.jar.a });
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers['content-type'], /^text\/html/);
+    assert.equal(ok.headers['cache-control'], 'no-store');
+    assert.match(ok.text, /"page":"scan"/);
+    assert.match(ok.text, /"id":5\b/);
+    const plain = await w.call('GET', '/gw/overview', { cookie: w.jar.plain });
+    assert.equal(plain.status, 200, 'the notice is a page, not a redirect to a hidden one');
+    assert.match(plain.text, /"enabled":false/);
+    for (const path of ['/gw/scans/0', '/gw/scans/-1', '/gw/scans/abc', '/gw/scans/1/x', '/gw/scans/1%2f..', '/gw/scans/99999999999999999', '/gw/scans/01x', '/gw/overview/x', '/gw/scans//']) {
+      const r = await w.call('GET', path, { cookie: w.jar.a });
+      assert.notEqual(r.status, 200, path);
+      assert.ok(r.status < 500, `${path} is not a 5xx`);
+    }
+    assert.equal((await w.call('POST', '/gw/overview', { cookie: w.jar.a, headers: SAME })).status === 200, false);
+  } finally { w.close(); }
+});

@@ -36,13 +36,13 @@ test('config: the sandbox pages are off unless SANDBOX_UI is exactly "true"', ()
   assert.equal(loadConfig({ ...env, SANDBOX_UI: 'true' }).sandboxUi, true);
 });
 
-test('off: signing in lands on the scans page, and an already signed-in visitor is sent there too', async () => {
+test('off: signing in lands on the overview, and an already signed-in visitor is sent there too', async () => {
   const w = await world();
   const r = await w.post('/gw/login', { email: 'maya@example.com', password: PW });
   assert.equal(r.status, 303);
-  assert.equal(r.headers.get('location'), '/gw/scans');
+  assert.equal(r.headers.get('location'), '/gw/overview');
   const again = await w.get('/gw/login');
-  assert.equal(again.headers.get('location'), '/gw/scans');
+  assert.equal(again.headers.get('location'), '/gw/overview');
   const deep = await w.post('/gw/login', { email: 'maya@example.com', password: PW, next: '/gw/domains' });
   assert.equal(deep.headers.get('location'), '/gw/domains', 'a page the person asked for still wins');
 });
@@ -51,13 +51,13 @@ test('off: the dashboard and the workspace page are not served, and nothing abou
   const w = await world();
   const dash = await w.get('/gw/sandboxes');
   assert.equal(dash.status, 303);
-  assert.equal(dash.headers.get('location'), '/gw/scans');
+  assert.equal(dash.headers.get('location'), '/gw/overview');
   assert.equal((await w.get('/gw/sandboxes', { signedIn: false })).headers.get('location'), '/gw/login?next=%2Fgw%2Fsandboxes', 'a stranger is still asked to sign in first');
   const doc = await w.get('/', { headers: { 'sec-fetch-dest': 'document', accept: 'text/html' } });
   assert.equal(doc.status, 303, 'a browser page navigation to the workspace goes home');
-  assert.equal(doc.headers.get('location'), '/gw/scans');
+  assert.equal(doc.headers.get('location'), '/gw/overview');
   const deep = await w.get('/some/deep/link?x=1', { headers: { 'sec-fetch-dest': 'document', accept: 'text/html' } });
-  assert.equal(deep.headers.get('location'), '/gw/scans');
+  assert.equal(deep.headers.get('location'), '/gw/overview');
   assert.deepEqual(w.touched, [], 'no activity was recorded and nothing was started: the sandbox manager was not called');
 });
 
