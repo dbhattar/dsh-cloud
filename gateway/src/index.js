@@ -7,6 +7,8 @@ import { RunnerClient } from './runner.js';
 import { SandboxManager } from './sandbox.js';
 import { listenGateway } from './listen.js';
 import { createGateway } from './server.js';
+import { ScanManager } from './scans.js';
+import { ArtexScanBackend } from './scan-backend.js';
 
 const cfg = loadConfig();
 // Last resort: an error nothing handled leaves the process in an unknown state, so say what it was and exit non-zero; the
@@ -31,7 +33,20 @@ setInterval(() => {
   store.purgeUnconfirmedWaitlist(Date.now() - 14 * 86400000); // an address nobody confirmed in two weeks is not waiting
 }, 3600 * 1000).unref();
 
-const server = createGateway({ cfg, store, manager, log, audit });
+// Managed scans (docs/design-scan-service.md): only when the operator asks, and only where an instance can be made and given a model.
+let scans;
+if (cfg.scansEnabled) {
+  if (!cfg.enabledKinds.includes('artex') || !llm) {
+    log('SCANS_ENABLED is set but needs ARTEX in ENABLED_KINDS and the llm-proxy (LLM_ADMIN_SOCKET): scans stay off');
+  } else {
+    const backend = new ArtexScanBackend({ runner: new RunnerClient({ url: cfg.runnerUrl, secret: cfg.runnerSecret }), llm, cfg, log, ownerOf: (scanId) => store.scanById(scanId)?.userId });
+    scans = new ScanManager({ store, backend, audit, log, limits: { perDay: cfg.scansPerDay, maxSeconds: cfg.scanMaxSeconds, pool: cfg.scanPool, queueMax: cfg.scanQueueMax } });
+    scans.start();
+    log(`managed scans on: pool ${cfg.scanPool}, queue ${cfg.scanQueueMax}, ${cfg.scansPerDay} a day per account`);
+  }
+}
+
+const server = createGateway({ cfg, store, manager, scans, log, audit });
 manager.onAgentFinished = (userId) => server.mail.taskFinished(userId);
 const where = listenGateway(server, cfg, () => {
   log(`gateway listening on ${where}, public ${cfg.publicUrl}, signup=${cfg.allowSignup}, mail=${cfg.mail.provider}`);

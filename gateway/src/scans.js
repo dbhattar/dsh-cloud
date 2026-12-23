@@ -9,6 +9,7 @@
 //   collect(scanId)                                 -> { counts: { critical, high, medium, low } } (the findings themselves come in slice S3)
 //   stop(scanId)                                    ask the scan to stop (time limit, cancel); best effort
 //   remove(scanId)                                  remove the instance and its data; must be safe to call twice
+//   sweep(isActive)                                 optional: remove every instance whose scan is not active (isActive(scanId) says which are); returns how many
 //
 // States: queued -> starting -> running -> collecting -> done | stopped | failed. A scan that is stopped or fails still goes through collecting, so
 // partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, start_failed, backend_failed, collect_failed, lost.
@@ -59,6 +60,7 @@ function cleanCounts(c) {
 }
 
 const DAY_MS = 86_400_000;
+const SWEEP_EVERY = 120; // ticks: every ten minutes at the default pace
 const REFUSAL_AUDIT_MS = 10 * 60 * 1000; // a refusal is written to the audit trail once per account and reason in this window
 
 export class ScanManager {
@@ -80,10 +82,25 @@ export class ScanManager {
   /** The seconds a scan may run when the person does not choose: the cap, at most half an hour. */
   get defaultSeconds() { return Math.min(this.limits.maxSeconds, 1800); }
 
+  /** Start the timer. Runs a sweep first (an instance left by a crash goes now, not at the next window) and then every SWEEP_EVERY ticks. */
   start() {
     if (this.timer) return;
-    this.timer = setInterval(() => { this.tick().catch((e) => this.log(`scan tick failed: ${e.message}`)); }, this.tickMs);
+    let n = 0;
+    this.sweep().catch((e) => this.log(`scan sweep failed: ${e.message}`));
+    this.timer = setInterval(() => {
+      this.tick().catch((e) => this.log(`scan tick failed: ${e.message}`));
+      if (++n % SWEEP_EVERY === 0) this.sweep().catch((e) => this.log(`scan sweep failed: ${e.message}`));
+    }, this.tickMs);
     this.timer.unref?.();
+  }
+
+  /** Remove instances of scans that are over (or never existed): nothing is left running or on disk after a crash between "scan ended" and "instance removed". */
+  async sweep() {
+    if (typeof this.backend.sweep !== 'function') return 0;
+    const active = new Set(this.store.scansIn(SCAN_ACTIVE).map((x) => x.id));
+    const n = await this.backend.sweep((scanId) => active.has(scanId));
+    if (n > 0) this.audit.record('scan.swept', { count: n });
+    return n;
   }
   stop() {
     clearInterval(this.timer);

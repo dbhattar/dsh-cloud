@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isScanSandboxId } from '../../common/scan-ids.js';
 
 /** Label on a dedicated ARTEX egress proxy container: the sandbox id whose network it serves. Deliberately not `dsh-cloud.role` (that would make every network attach it) and not `dsh-cloud.user` (that lists it as a sandbox). */
 export const EGRESS_FOR_LABEL = 'dsh-cloud.egress-for';
@@ -20,7 +21,8 @@ export const proxyName = (sandboxId) => `dsh-egx-${sandboxId}`;
 export function buildProxySpec(cfg, sandboxId, extraHosts = []) {
   const p = cfg.artexProxy;
   const extra = [...new Set(extraHosts)].sort();
-  const allow = [...new Set([...p.allow, ...extra])];
+  // A scan instance (common/scan-ids.js) is allowed its one host and the base list only, never the operator's own targets and allowed hosts.
+  const allow = [...new Set([...(isScanSandboxId(sandboxId) ? [] : p.allow), ...extra])];
   const env = [...p.env, ...(allow.length ? [`EGRESS_ALLOW_HOSTS=${allow.join(',')}`] : [])].sort();
   const hash = createHash('sha256').update(JSON.stringify([p.image, env])).digest('hex').slice(0, 16);
   return {
