@@ -52,6 +52,11 @@ export function domainsPage({ email }) {
   return render('Your domains', { page: 'domains', email });
 }
 
+/** Authenticated top-level page: managed security scans of the account's verified domains (web/src/pages/Scans.tsx); data from /gw/api/scans. */
+export function scansPage({ email }) {
+  return render('Your scans', { page: 'scans', email });
+}
+
 /**
  * Sign-in and sign-up page. `invite` is `{ code, status }` when the page was opened from an invite link or a sign-up failed on
  * the code; `next` is a vetted path to return to after signing in; `email` refills the form after a failure; `mode` picks which

@@ -136,6 +136,12 @@ The user's test account on the target is a secret of theirs. It is sent once ove
 | 7 | Does a 0.7.2 image build and run in our kind, and does a migrated 0.7.1 volume start (the 0.7.2 bump and what was read for it are in [research-artex.md](research-artex.md), section "Upgrade from 0.7.1 to 0.7.2", once that branch is merged) | A prerequisite for all of this |
 | 8 | Is ARTEX's real sandbox mode (option B) workable under gVisor with our runner serving its API | Whether B is realistic later |
 
+## Status
+
+**S1 built (branch `feature/scans-gateway`):** the gateway side against a fake backend: `scans` table, `ScanManager` (states queued, starting, running, collecting, done, stopped, failed; the limits above; restart recovery), the API, audit, and the Scans page; **no real backend, so nothing is reachable in production**. Decisions taken in it that the owner may want to change: the task sent for every scan is `task_mode: coverage` with the chosen `coverage_profile`, `turbo: true`, `target_gate: false` (the spike saw a goal-mode task run unattended with those values; coverage mode with the gate on was not run); only two profiles are offered (`web_api`, `recon_surface`), because `auth_access` needs credentials; defaults are 3 scans a day per account, one at a time, 2 running and 10 queued overall, a time limit of 5 minutes to an hour. Tested: `tests/gateway/scans.test.mjs` (the state machine, limits, failures, a cancel during start, hostile input), `tests/gateway/scans-api.test.mjs` (session, origin, grant, ownership, hostile bodies and ids, the write limit), `tests/ui/scans.test.mjs` (real browser, fresh account, screenshots). Seven defences were each removed in turn and each made a test fail: ownership, the ARTEX grant, the write limit, the explicit `target_gate`, one scan at a time, the pool and verified-only.
+
+**Not done in S1, on purpose:** the instance (S2), results beyond four counts (S3), the llm-proxy budget per job (S4), credentials, and a retry or resume for a scan whose backend call failed (it ends `failed` with a reason). **Unverified:** the real timing of `poll`, how a backend reports a time-limit stop, and whether `tick()` every 5 seconds is the right cadence under load.
+
 ## Decisions for the owner
 
 1. Option A first, B later if scan volume justifies it?

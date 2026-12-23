@@ -6,11 +6,12 @@ import { Audit } from './audit.js';
 import { createMailer } from './mail.js';
 import { createMailFlows } from './mail-flows.js';
 import { BusyError, MIN_PASSWORD, RateLimiter, hashPasswordAsync, normalizeEmail, parseCookies, safeNext, verifyPasswordAsync } from './auth.js';
-import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
+import { FEEDBACK_KINDS, WEB_DIST, appShellPage, sandboxesPage, domainsPage, scansPage, setAnalytics, feedbackPage, forgotPage, launchingPage, loginPage, noticePage, resetPage, waitlistPage } from './pages.js';
 import { proxyHttp, proxyUpgrade } from './proxy.js';
 import { ChannelClient } from './channel.js';
 import { usageProblem } from './states.js';
-import { SandboxError } from './db.js';
+import { SandboxError, ScanError } from './db.js';
+import { SCAN_PROFILES } from './scans.js';
 import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
@@ -27,7 +28,7 @@ const INVITE_MESSAGES = {
 };
 const ASSET_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
-export function createGateway({ cfg, store, manager, domainResolver, kinds = KINDS, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
+export function createGateway({ cfg, store, manager, scans, domainResolver, kinds = KINDS, log = console.log, audit = new Audit({ store, log }), mailer = createMailer({ cfg, audit, log }) }) {
   setAnalytics(cfg.gaMeasurementId);
   const mail = createMailFlows({ cfg, store, mailer, audit });
   // Admin-editable settings: the stored overrides are applied to cfg now, and again on every change (policy.js).
@@ -40,6 +41,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
   const loginEmailLimiter = new RateLimiter(cfg.loginMaxPerEmail ?? 30, 60 * 60 * 1000);
   const feedbackLimiter = new RateLimiter(10, 60 * 60 * 1000);
   const sandboxWriteLimiter = new RateLimiter(Math.max(1, cfg.sandboxWritesPerMinute ?? 30), 60 * 1000); // per account: each create, delete and switch makes the runner do real work
+  const scanWriteLimiter = new RateLimiter(10, 60 * 1000); // per account: each scan start and cancel makes the backend do real work
   const domainWriteLimiter = new RateLimiter(20, 60 * 1000); // per account: every declare, check and removal
   const domainCheckLimiter = new RateLimiter(10, 10 * 60 * 1000); // per account and domain: each check is a DNS lookup made on the caller's behalf
   const domainCheckAccountLimiter = new RateLimiter(60, 60 * 60 * 1000); // per account across all its domains
@@ -103,6 +105,7 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
       active,
       maxSandboxes: cfg.maxSandboxesPerUser || null,
       maxRunning: cfg.maxRunningPerUser || null,
+      scans: Boolean(scans), // whether this deployment has managed scans: the dashboard links to the Scans page only then (and only for ARTEX accounts)
       // What the shell must put in the browser's localStorage for the active sandbox's kind (common/kinds.js, browserState); null for most kinds.
       browserState: (Object.hasOwn(kinds, activeKind) ? kinds[activeKind].browserState : null) ?? null,
       // The kinds this person can create: enabled by the operator and granted to the account.
@@ -110,6 +113,19 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
       sandboxes: store.sandboxesOf(user.id).map((sb) => ({ id: sb.id, name: sb.name, kind: sb.kind, kindLabel: Object.hasOwn(kinds, sb.kind) ? kinds[sb.kind].label : sb.kind, original: sb.original, active: sb.id === active, state: manager.displayState(sb.id), storageBytes: bytes.get(sb.id) ?? null, createdAt: sb.createdAt })),
     };
   }
+
+  const SCAN_STATUS = { not_found: 404, bad_request: 400, invalid: 400, not_verified: 409, busy: 409, daily_limit: 429, queue_full: 503, rate_limited: 429 };
+  /** What the browser is shown of a scan: no ids of other accounts' rows, no backend detail. */
+  const scanItem = (x) => ({ id: x.id, domain: x.domain, profile: x.profile, profileLabel: SCAN_PROFILES[x.profile]?.label ?? x.profile, status: x.status, reason: x.reason, timeoutSeconds: x.timeoutSeconds, counts: x.counts, createdAt: x.createdAt, startedAt: x.startedAt, finishedAt: x.finishedAt });
+  const scanView = (user) => ({
+    profiles: Object.entries(SCAN_PROFILES).map(([id, p]) => ({ id, label: p.label, description: p.description })),
+    minSeconds: 300,
+    maxSeconds: scans.limits.maxSeconds,
+    defaultSeconds: scans.defaultSeconds,
+    perDay: scans.limits.perDay,
+    domains: store.domainsOf(user.id).filter((d) => d.status === 'verified').map((d) => ({ id: d.id, domain: d.domain })),
+    scans: store.scansOf(user.id).map(scanItem),
+  });
 
   const DOMAIN_STATUS = { not_found: 404, duplicate: 409, limit: 409, invalid_domain: 400, rate_limited: 429, bad_request: 400, forbidden: 403 };
   /** What the browser is shown of a domain: the record to publish while it is pending or failed. The token is the account's own and not secret from it. */
@@ -415,6 +431,12 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
       if (!kindsFor(domUser).includes('artex')) return send(res, 303, '', { location: SANDBOXES_PAGE });
       return send(res, 200, domainsPage({ email: domUser.email }), { 'cache-control': 'no-store' });
     }
+    if (path === '/gw/scans' && req.method === 'GET') {
+      const scanUser = userOf(req);
+      if (!scanUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/scans')}` });
+      if (!scans || !kindsFor(scanUser).includes('artex')) return send(res, 303, '', { location: SANDBOXES_PAGE });
+      return send(res, 200, scansPage({ email: scanUser.email }), { 'cache-control': 'no-store' });
+    }
     if (path === '/gw/feedback') {
       const fbUser = userOf(req);
       if (!fbUser) return send(res, 303, '', { location: '/gw/login' });
@@ -563,6 +585,42 @@ export function createGateway({ cfg, store, manager, domainResolver, kinds = KIN
         }
       } catch (e) {
         if (e instanceof DomainError) return json(res, DOMAIN_STATUS[e.code] ?? 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
+    const scanRoute = /^\/gw\/api\/scans(?:\/([1-9][0-9]{0,15})(\/cancel)?)?$/.exec(path);
+    if (scanRoute) {
+      const id = scanRoute[1] ? Number(scanRoute[1]) : null;
+      try {
+        // Only where managed scans exist and for accounts the operator granted ARTEX to; everyone else gets the answer for a route that does not exist.
+        if (!scans || !kindsFor(user).includes('artex')) return json(res, 404, { error: 'not found' });
+        if (req.method !== 'GET') {
+          const key = String(user.id);
+          if (scanWriteLimiter.blocked(key)) {
+            if (scanWriteLimiter.firstBlock(key)) audit.record('scan.rate_limited', { userId: user.id, ip: clientIp(req) });
+            throw new ScanError('rate_limited', 'Too many changes in a short time. Wait a minute and try again.');
+          }
+          scanWriteLimiter.fail(key);
+        }
+        if (id === null && req.method === 'GET') return json(res, 200, scanView(user));
+        if (id === null && req.method === 'POST') {
+          let body;
+          try { body = await readJson(req); } catch { throw new ScanError('bad_request', 'The request body must be a JSON object of up to 4 KB.'); }
+          if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new ScanError('bad_request', 'The request body must be a JSON object.');
+          const made = scans.submit(user, { domainId: body.domainId, profile: body.profile, timeoutSeconds: body.timeoutSeconds }, clientIp(req));
+          return json(res, 201, { scan: made.id, ...scanView(user) });
+        }
+        if (id !== null && !scanRoute[2] && req.method === 'GET') {
+          const one = store.scanOf(user.id, id);
+          if (!one) throw new ScanError('not_found', 'No such scan.');
+          return json(res, 200, scanItem(one));
+        }
+        if (id !== null && scanRoute[2] && req.method === 'POST') {
+          await scans.cancel(user, id, clientIp(req));
+          return json(res, 200, scanView(user));
+        }
+      } catch (e) {
+        if (e instanceof ScanError) return json(res, SCAN_STATUS[e.code] ?? 400, { error: e.message, code: e.code });
         throw e;
       }
     }

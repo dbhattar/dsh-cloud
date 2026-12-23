@@ -11,6 +11,7 @@ type BootPage =
   | { page: 'admin'; email: string; csrf: string }
   | { page: 'sandboxes'; email: string; workspaceName?: string }
   | { page: 'domains'; email: string }
+  | { page: 'scans'; email: string }
   | { page: 'shell'; email: string; src: string; workspaceName?: string };
 
 export function readBoot(): Boot {

@@ -8,7 +8,7 @@ import styles from './Sandboxes.module.css';
 /** One sandbox as /gw/api/sandboxes lists it (gateway/src/server.js, sandboxView). */
 export interface SandboxItem { id: number; name: string; kind: string; kindLabel?: string; original: boolean; active: boolean; state: string; storageBytes: number | null; createdAt: number }
 export interface KindOption { id: string; label: string; description: string }
-export interface SandboxView { active: number; maxSandboxes: number | null; maxRunning: number | null; kinds?: KindOption[]; browserState?: BrowserState | null; sandboxes: SandboxItem[] }
+export interface SandboxView { active: number; maxSandboxes: number | null; maxRunning: number | null; scans?: boolean; kinds?: KindOption[]; browserState?: BrowserState | null; sandboxes: SandboxItem[] }
 
 export const NAME_MAX = 60; // the same bound the server enforces (SANDBOX_NAME_MAX)
 export const STATE_LABEL: Record<string, string> = { running: 'Running', starting: 'Starting', stopped: 'Stopped', error: 'Needs attention' };
