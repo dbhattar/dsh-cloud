@@ -25,6 +25,8 @@ export function SandboxGrid({ email }: { email: string; workspaceName?: string |
   const [formError, setFormError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState<number | null>(null);
+  const [arm, setArm] = useState<{ id: number; action: 'stop' | 'restart' } | null>(null); // the button clicked once, waiting for the second click
+  const [acting, setActing] = useState<number | null>(null);
   const live = useRef(true);
 
   const load = useCallback(async () => {
@@ -83,6 +85,23 @@ export function SandboxGrid({ email }: { email: string; workspaceName?: string |
   const rename = (item: SandboxItem) => void run(() => call('PATCH', `/gw/api/sandboxes/${item.id}`, { name: text }), (v) => { setView(v); start(null); });
   const remove = (item: SandboxItem) => void run(() => call('DELETE', `/gw/api/sandboxes/${item.id}`), (v) => { setView(v); start(null); });
 
+  // Stop and Restart need a second click: both end whatever the sandbox is doing (files and sessions are kept).
+  useEffect(() => {
+    if (!arm) return;
+    const t = setTimeout(() => setArm(null), 5000);
+    return () => clearTimeout(t);
+  }, [arm]);
+  const control = async (item: SandboxItem, action: 'stop' | 'restart') => {
+    if (!arm || arm.id !== item.id || arm.action !== action) { setArm({ id: item.id, action }); return; }
+    setArm(null);
+    setActing(item.id);
+    setError(null);
+    const r = await call('POST', `/gw/api/sandboxes/${item.id}/${action}`);
+    setActing(null);
+    if (!r.ok || !r.view) { setError(r.error ?? 'That did not work.'); return; }
+    setView(r.view);
+  };
+
   const count = items?.length ?? 0;
   const target = mode && mode.kind !== 'create' ? items?.find((x) => x.id === mode.id) ?? null : null;
   const initial = (name: string) => (name.trim()[0] ?? '?').toUpperCase();
@@ -124,6 +143,8 @@ export function SandboxGrid({ email }: { email: string; workspaceName?: string |
                       <span className={styles.meta}>{s.storageBytes !== null ? `${mb(s.storageBytes)} stored · ` : ''}Created {date(s.createdAt)}</span>
                     </button>
                     <div className={styles.actions}>
+                      {(s.state === 'running' || s.state === 'starting') && <button type="button" className={clsx(styles.small, arm?.id === s.id && arm.action === 'stop' && styles.armed)} aria-label={`Stop ${s.name}`} disabled={opening !== null || acting !== null} onClick={() => void control(s, 'stop')} onBlur={() => setArm(null)}>{acting === s.id ? 'Working…' : arm?.id === s.id && arm.action === 'stop' ? 'Confirm stop' : 'Stop'}</button>}
+                      {s.state === 'running' && <button type="button" className={clsx(styles.small, arm?.id === s.id && arm.action === 'restart' && styles.armed)} aria-label={`Restart ${s.name}`} disabled={opening !== null || acting !== null} onClick={() => void control(s, 'restart')} onBlur={() => setArm(null)}>{arm?.id === s.id && arm.action === 'restart' ? 'Confirm restart' : 'Restart'}</button>}
                       <button type="button" className={styles.small} aria-label={`Rename ${s.name}`} disabled={opening !== null} onClick={() => start({ kind: 'rename', id: s.id }, s.name)}>Rename</button>
                       {items.length > 1 && <button type="button" className={clsx(styles.small, styles.danger)} aria-label={`Delete ${s.name}`} disabled={opening !== null} onClick={() => start({ kind: 'delete', id: s.id })}>Delete</button>}
                     </div>

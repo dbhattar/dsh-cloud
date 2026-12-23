@@ -44,13 +44,14 @@
 .s_running { background: var(--dsw-alias-state-success-primary, #2e9e5b); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-primary, #2e9e5b) 22%, transparent); }
 .s_starting { background: var(--dsw-alias-state-warn-primary); }
 .s_error { background: var(--dsw-alias-state-error-primary); }
-.actions { display: flex; gap: 2px; justify-content: flex-end; padding: 4px 8px 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; padding: 4px 8px 8px; }
 .small {
   padding: 4px 10px; font: inherit; font-size: 12px; color: var(--dsw-alias-label-secondary); background: transparent; border: 0; border-radius: var(--dsw-radius-sm); cursor: pointer;
   transition: background var(--gw-ease), color var(--gw-ease);
 }
 .small:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .small:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.armed { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
 .danger:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
 .form { display: grid; gap: 12px; font-size: 13px; line-height: 20px; }
 .label { font-weight: 500; }
