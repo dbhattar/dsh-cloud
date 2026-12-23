@@ -84,3 +84,27 @@ test('durations read plainly', () => {
   assert.equal(formatDuration(7200), '2 h');
   assert.equal(formatDuration(-5), '0 s');
 });
+
+test('onlyNew keeps just the findings marked new; findings without a mark never count as new', async () => {
+  const { NO_FILTERS, applyFilters } = await import('../../gateway/web/src/findings-view.ts');
+  const f = (name, change) => ({ severity: 'high', name, vulnclass: 'x', summary: '', evidence: '', status: 'open', verification: 'verified', assets: [], ...(change ? { change } : {}) });
+  const list = [f('a', 'new'), f('b', 'still'), f('c'), f('d', 'new')];
+  assert.deepEqual(applyFilters(list, { ...NO_FILTERS, onlyNew: true }).map((x) => x.name), ['a', 'd']);
+  assert.equal(applyFilters(list, NO_FILTERS).length, 4);
+});
+
+test('trendOf: the serious counts of the last finished scans of one domain, oldest first; stopped, failed, other domains and missing counts are left out', async () => {
+  const { trendOf, trendWords } = await import('../../gateway/web/src/findings-view.ts');
+  const s = (id, domain, status, counts, at = id * 10) => ({ id, domain, status, counts, finishedAt: at, createdAt: at - 1 });
+  const c = (critical, high) => ({ critical, high, medium: 5, low: 5 });
+  const scans = [s(9, 'a.org', 'done', c(0, 1)), s(8, 'a.org', 'stopped', c(9, 9)), s(7, 'b.org', 'done', c(5, 5)), s(6, 'a.org', 'failed', null), s(5, 'a.org', 'done', c(1, 2)), s(4, 'a.org', 'done', null), s(3, 'a.org', 'done', c(2, 4))];
+  const t = trendOf(scans, 'a.org');
+  assert.deepEqual(t.map((p) => [p.id, p.serious]), [[3, 6], [5, 3], [9, 1]]);
+  assert.deepEqual(trendOf(scans, 'a.org', 2).map((p) => p.id), [5, 9], 'the latest n');
+  assert.deepEqual(trendOf(scans, 'none.org'), []);
+  assert.match(trendWords(t), /6, 3, 1 \(now 1, down from 6\)/);
+  assert.match(trendWords([{ id: 1, at: 1, serious: 2 }, { id: 2, at: 2, serious: 2 }]), /the same as 2/);
+  assert.match(trendWords([{ id: 1, at: 1, serious: 0 }, { id: 2, at: 2, serious: 3 }]), /up from 0/);
+  assert.equal(trendWords(t.slice(0, 1)), null, 'one point is not a trend');
+  assert.equal(trendWords([]), null);
+});

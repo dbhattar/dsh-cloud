@@ -16,7 +16,8 @@ export interface ScanView {
   scans: ScanItem[];
 }
 export interface DomainItem { id: number; domain: string; status: 'pending' | 'verified' | 'failed' }
-export interface FindingsView { findings: Finding[]; summary: Record<string, number>; byClass: { vulnclass: string; count: number }[] }
+export interface Compare { previousId: number; previousAt: number | null; partial: boolean; counts: { new: number; still: number; gone: number }; gone: { severity: string; name: string; vulnclass: string }[] }
+export interface FindingsView { findings: Finding[]; summary: Record<string, number>; byClass: { vulnclass: string; count: number }[]; compare?: Compare | null }
 
 export const ACTIVE: readonly Status[] = ['queued', 'starting', 'running', 'collecting'];
 export const isActive = (s: Status) => ACTIVE.includes(s);

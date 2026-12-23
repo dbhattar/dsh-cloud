@@ -1,6 +1,6 @@
 # Design: a scan-first product UI
 
-Written 2026-12-23. **Status: design approved by the owner; slices P0 and P1 are merged, P2 is split: P2a (customise a scan) is merged, P2b (budget stop and the finished-scan email) is merged; P3 (store test accounts) is built on `feature/scan-credentials`; P4 is not started.** Claims are marked **(read)** (read in source, not run), **(live)** (seen in the Lima live check) or **(assumed)**.
+Written 2026-12-23. **Status: design approved by the owner; slices P0 and P1 are merged, P2 is split: P2a (customise a scan) is merged, P2b (budget stop and the finished-scan email) is merged; P3 (store test accounts) is merged; P4 (compare with the previous scan, and a trend) is built on `feature/scan-compare`. What remains is the ARTEX credential spike.** Claims are marked **(read)** (read in source, not run), **(live)** (seen in the Lima live check) or **(assumed)**.
 
 Related: [design-scan-service.md](design-scan-service.md) (the scan service this UI sits on), [design-verified-domains.md](design-verified-domains.md) (which targets an account may scan), [research-artex.md](research-artex.md) (the tool, and the live check of 2026-12-23).
 
@@ -121,6 +121,19 @@ Differences from the plan: the form lives on the Domains card only. The New scan
 ### P4. Trends and comparison (optional)
 
 A stable fingerprint per finding (hash of class, normalised title and first asset), stored with it; the detail page marks **New, Still present, Not seen this time** against the previous scan of the same domain, and the domain card shows a small trend of high plus critical findings over its last scans. The wording says scans are not deterministic, so "not seen" is not "fixed". A retest of one finding stays out: it would put text written by the site into the next goal.
+
+**P4 as built.** Code: `fingerprint` and `compareFindings` in `gateway/src/scan-findings.js`, `Store.previousScan` in `db.js`, the `compare` part of `GET /gw/api/scans/:id/findings` in `server.js`, `trendOf` and `trendWords` and the `onlyNew` filter in `web/src/findings-view.ts`, the "Since the previous scan" card in `ScanDetail.tsx` and the trend in the Overview domain card.
+
+- **Fingerprint:** SHA-256 (first 16 hex digits) of the finding's class, title and first asset, each lower-cased and reduced to letters and digits; an asset also loses its scheme, query, fragment and trailing slash. **Computed when needed, not stored** (the plan said stored): it works for every scan already in the database with no migration, and nothing else needs it. Revisit if comparison ever needs to be fast across many scans.
+- **Previous scan:** the latest earlier scan of the same domain, of the same account, with status `done`. A stopped or failed scan is never the baseline, because its findings are partial. The current scan is compared when it is `done` or `stopped`; if it stopped early the response says `partial: true` and the page says it may simply not have reached those places.
+- **Response:** each finding gets `change: "new" | "still"`; `compare` holds `previousId`, `previousAt`, `partial`, `counts {new, still, gone}` and `gone`, up to 50 earlier findings with only severity, name and class (no evidence or summary). `compare` is `null` for a first scan, a failed scan, or when nothing finished before. Matching is one for one, so three copies of a finding now against two before gives two "still" and one "new".
+- **Trend:** the Overview card shows the serious (critical plus high) counts of the domain's last six `done` scans, oldest first, as bars with the numbers and a sentence. It needs two or more points. It comes from the scans list the page already loads, so there is no new route.
+- **Wording:** "not seen this time" never says "fixed". The page states that scans are not repeatable to the letter and that matching is by class, title and place. A reworded finding therefore shows as one new and one not seen; that is a known limit, not a bug to chase with fuzzier matching (a looser match would hide real new findings).
+- **Left out, as planned:** retesting one finding, because it would put text written by the scanned site into the next goal.
+
+**Attack review, P4.** No new route and no new input: the same owner-scoped findings route, with a lookup that is scoped by account and domain, so another account's scan is never a baseline (a test seeds a foreign scan of the same domain name). Output is the account's own stored text, shown as text, as before. The cost is two reads of stored findings, bounded by the existing 200-finding cap.
+
+**Verified (run), P4:** the fingerprint against reworded, re-cased, re-queried and genuinely different findings; the matching (duplicates, caps, empty sides); which scan counts as previous (failed, stopped, other domain, other account, later scan); the route (states, counts, `partial`, `null` cases, foreign id); the trend rules; and headless Chromium (New tag only on the new finding, the not-seen list with its caution, only-new filter and clearing it, no comparison card on a first scan, the trend sentence on the Overview, no script errors). Twenty-two deliberate breakages each failed a test (two UI ones had first been written so that the build failed and the old build ran; they were redone so the build succeeds). **Not verified:** how often a real model rewords the same finding between runs (so the real share of false "new" and "not seen" is unknown; it needs several real scans of one target), other browsers, and screen readers.
 
 ## Reused
 

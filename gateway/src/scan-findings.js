@@ -5,6 +5,8 @@
 // each reduced to plain text of a bounded size, and builds its own exports from them. Nothing here is ever sent back to a model. Nothing is rendered as
 // HTML or as a link by the page (it shows text), and the Markdown export puts every value in a code fence, so pasting it elsewhere cannot inject markup.
 
+import { createHash } from 'node:crypto';
+
 export const SEVERITIES = Object.freeze(['critical', 'high', 'medium', 'low', 'info']);
 export const MAX_FINDINGS = 200;
 const LIMITS = Object.freeze({ name: 200, vulnclass: 100, summary: 2000, evidence: 8000, asset: 300, assets: 20 });
@@ -81,6 +83,49 @@ export function sanitiseFindings(raw) {
   }
   const rank = new Map(SEVERITIES.map((s, i) => [s, i]));
   return out.map((f, i) => [f, i]).sort((a, b) => rank.get(a[0].severity) - rank.get(b[0].severity) || a[1] - b[1]).map(([f]) => f).slice(0, MAX_FINDINGS);
+}
+
+// ---- comparing two scans of one domain (docs/design-scan-ui.md, P4) ----
+
+const norm = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+/** The address part of an asset that identifies where: no scheme, query, fragment or trailing slash. */
+const where = (a) => norm(String(a ?? '').replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[?#].*$/, '').replace(/\/+$/, ''));
+
+/**
+ * A short stable identity for a finding, from its class, its title and its first asset, each lower-cased and reduced to letters and digits. The same
+ * problem found twice usually gets the same words, and a model may word it differently, so a match is a good sign and a miss proves nothing.
+ * Derived from the stored text when needed, never stored, so it covers scans made before this existed.
+ */
+export function fingerprint(f) {
+  return createHash('sha256').update(`${norm(f?.vulnclass)}|${norm(f?.name)}|${where(f?.assets?.[0])}`).digest('hex').slice(0, 16);
+}
+
+const MAX_GONE = 50;
+
+/**
+ * Compare this scan's findings with an earlier scan's of the same domain. `states` has one entry per current finding, in order: 'new' (nothing like
+ * it before) or 'still' (it was there). `gone` lists earlier findings with no match now, with only severity, name and class. Two findings with the
+ * same fingerprint match one for one, so a repeated finding is not hidden by its twin.
+ */
+export function compareFindings(current, previous) {
+  const left = new Map();
+  for (const f of previous) { const k = fingerprint(f); left.set(k, (left.get(k) ?? 0) + 1); }
+  const states = current.map((f) => {
+    const k = fingerprint(f);
+    const n = left.get(k) ?? 0;
+    if (n > 0) { left.set(k, n - 1); return 'still'; }
+    return 'new';
+  });
+  const matched = new Map();
+  for (let i = 0; i < current.length; i++) if (states[i] === 'still') { const k = fingerprint(current[i]); matched.set(k, (matched.get(k) ?? 0) + 1); }
+  const gone = [];
+  for (const f of previous) {
+    const k = fingerprint(f);
+    const m = matched.get(k) ?? 0;
+    if (m > 0) { matched.set(k, m - 1); continue; }
+    gone.push({ severity: f.severity, name: f.name, vulnclass: f.vulnclass });
+  }
+  return { states, gone: gone.slice(0, MAX_GONE), counts: { new: states.filter((x) => x === 'new').length, still: states.filter((x) => x === 'still').length, gone: gone.length } };
 }
 
 /** A fence for a code block that nothing inside the text can close. */

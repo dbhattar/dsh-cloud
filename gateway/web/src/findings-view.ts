@@ -4,9 +4,9 @@
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
-export interface Finding { severity: string; name: string; vulnclass: string; summary: string; evidence: string; status: string; verification: string; assets: string[] }
-export interface Filters { severities: readonly Severity[]; vulnclass: string | null; query: string; sort: 'severity' | 'name' | 'class' }
-export const NO_FILTERS: Filters = { severities: [], vulnclass: null, query: '', sort: 'severity' };
+export interface Finding { severity: string; name: string; vulnclass: string; summary: string; evidence: string; status: string; verification: string; assets: string[]; change?: 'new' | 'still' }
+export interface Filters { severities: readonly Severity[]; vulnclass: string | null; query: string; sort: 'severity' | 'name' | 'class'; onlyNew: boolean }
+export const NO_FILTERS: Filters = { severities: [], vulnclass: null, query: '', sort: 'severity', onlyNew: false };
 
 const RANK = new Map<string, number>(SEVERITIES.map((s, i) => [s, i]));
 const rankOf = (s: string) => RANK.get(s) ?? SEVERITIES.length;
@@ -30,7 +30,7 @@ export function applyFilters(findings: readonly Finding[], f: Filters): Finding[
   const q = f.query.trim().toLowerCase();
   const out = findings
     .map((x, i) => ({ x, i }))
-    .filter(({ x }) => (f.severities.length === 0 || f.severities.includes(x.severity as Severity)) && (f.vulnclass === null || classOf(x) === f.vulnclass))
+    .filter(({ x }) => (f.severities.length === 0 || f.severities.includes(x.severity as Severity)) && (f.vulnclass === null || classOf(x) === f.vulnclass) && (!f.onlyNew || x.change === 'new'))
     .filter(({ x }) => q === '' || [x.name, x.summary, x.vulnclass, ...x.assets].some((t) => t.toLowerCase().includes(q)));
   const cmp = {
     severity: (a: { x: Finding; i: number }, b: { x: Finding; i: number }) => rankOf(a.x.severity) - rankOf(b.x.severity) || a.i - b.i,
@@ -96,4 +96,30 @@ export function formatDuration(seconds: number): string {
   if (m < 60) return s % 60 === 0 ? `${m} min` : `${m} min ${s % 60} s`;
   const h = Math.floor(m / 60);
   return m % 60 === 0 ? `${h} h` : `${h} h ${m % 60} min`;
+}
+
+/** One point of a domain's trend: a finished scan and how many serious (critical or high) findings it had. */
+export interface TrendPoint { id: number; at: number; serious: number }
+
+/**
+ * The serious-finding counts of a domain's last `n` scans that ran to their end (status done), oldest first, from the scans list (newest first).
+ * A scan that was stopped or failed is left out: its count is partial, so it would make a trend that is not true.
+ */
+export function trendOf(scans: readonly { id: number; domain: string; status: string; counts: { critical: number; high: number } | null; finishedAt: number | null; createdAt: number }[], domain: string, n = 6): TrendPoint[] {
+  const out: TrendPoint[] = [];
+  for (const s of scans) {
+    if (s.domain !== domain || s.status !== 'done' || !s.counts) continue;
+    out.push({ id: s.id, at: s.finishedAt ?? s.createdAt, serious: s.counts.critical + s.counts.high });
+    if (out.length === n) break;
+  }
+  return out.reverse();
+}
+
+/** The words for a trend, or null when there are fewer than two points (one point is not a trend). */
+export function trendWords(points: readonly TrendPoint[]): string | null {
+  if (points.length < 2) return null;
+  const first = points[0]!.serious;
+  const last = points[points.length - 1]!.serious;
+  const dir = last < first ? 'down from' : last > first ? 'up from' : 'the same as';
+  return `High and critical findings over the last ${points.length} scans: ${points.map((p) => p.serious).join(', ')} (now ${last}, ${dir} ${first}).`;
 }
