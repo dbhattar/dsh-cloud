@@ -101,6 +101,26 @@ export async function resolveTargets(names, resolve, log) {
 }
 
 export function createRunner({ cfg, docker, log = console.log, networks = new Networks({ docker, cfg, log }), kinds = SPEC_KINDS, resolve = resolveV4 }) {
+  /**
+   * Whether a container runs the image this runner would create a new one from. It compares image ids, not names: a tag that was rebuilt (a
+   * local dev image) names a new id, and a digest reference names exactly one. True when it cannot tell (the container record carries no image
+   * id, the kind is unknown, the daemon does not have the configured image yet, or the lookup failed): a status call never fails on this and a
+   * sandbox is never recreated on a guess.
+   */
+  async function imageIsCurrent(info) {
+    const have = info.Image;
+    const kind = info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND;
+    const k = Object.hasOwn(kinds, kind) ? kinds[kind] : undefined;
+    if (typeof have !== 'string' || !have || !k) return true;
+    try {
+      const want = await docker.imageId(k.image(cfg));
+      return want === null || want === have;
+    } catch (e) {
+      log(`could not read the configured image: ${e.message}`);
+      return true;
+    }
+  }
+
   async function route(req, res, url) {
     const parts = url.pathname.split('/').filter(Boolean); // ['v1','sandboxes',id?,action?]
     if (parts[0] === 'v1' && parts[1] === 'usage' && parts.length === 2) {
@@ -145,6 +165,9 @@ export function createRunner({ cfg, docker, log = console.log, networks = new Ne
         kind: info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND,
         // False for an ARTEX container made before its scan targets were configured (or with other ones): the gateway recreates it, volumes kept.
         // ?egressHosts=a,b is the account's own hosts, which the gateway holds: they are scan targets too.
+        // False when the container was made from an image other than the one this runner would use now (a new release of the sandbox image: for
+        // ARTEX, ARTEX_SANDBOX_IMAGE changed). The gateway recreates a stopped one, volumes kept, so its next start runs the new image.
+        imageCurrent: await imageIsCurrent(info),
         targetsCurrent: (info.Config?.Labels?.[KIND_LABEL] ?? DEFAULT_KIND) !== 'artex' || (info.Config?.Labels?.[TARGETS_LABEL] ?? '') === targetList(cfg, own).join(','),
       });
     }

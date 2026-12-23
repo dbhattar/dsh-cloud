@@ -32,6 +32,7 @@ case "$1" in
   pull) [ "\${STUB_ARTEX_PULL_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
   image) [ "$2" = ls ] && [ -f "\${STUB_IMAGES:-/nonexistent}" ] && cat "$STUB_IMAGES"; exit 0 ;;
   rmi) case " \${STUB_RMI_FAIL:-} " in *" $2 "*) exit 1 ;; esac; touch "$STUB_FREED"; exit 0 ;;
+  ps) [ -n "\${STUB_ARTEX_RUNNING:-}" ] && printf 'dsh-sbx-1000001\\n'; exit 0 ;;
   volume) if [ "$2" = inspect ]; then [ "\${STUB_HAS_DATA:-}" = 1 ] && exit 0; exit 1; fi; exit 0 ;;
   compose) case "$*" in
     *" pull") [ "\${STUB_PULL_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
@@ -348,6 +349,45 @@ test('artex-image: the same checks as a deploy come first (no gVisor, a loose .e
     assert.equal(w.env(), before, name);
     assert.ok(!w.called().some((c) => /^docker pull/.test(c)), name);
   }
+});
+
+test('artex-image: over existing data an encrypted backup is taken after the pull and before .env or the runner change (ARTEX migrates one way); an empty server needs none', () => {
+  const w = world({ env: BASE_ENV(OLD) });
+  const r = w.run('artex-image', { input: ARTEX_LINE('a'), extraEnv: { STUB_HAS_DATA: '1' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const pull = index(w, /^docker pull /), backup = index(w, /^backup /), up = index(w, /^docker compose .* up .*sandbox-runner/);
+  assert.ok(pull >= 0 && backup > pull && up > backup, `pull, then backup, then the runner:\n${w.called().join('\n')}`);
+  assert.match(w.called()[backup], /--encrypt-to age1/);
+  const empty = world({ env: BASE_ENV(OLD) });
+  assert.equal(empty.run('artex-image', { input: ARTEX_LINE('a') }).status, 0);
+  assert.equal(index(empty, /^backup /), -1, 'no data, no backup');
+});
+
+test('artex-image: no backup recipient, or a failed backup, over existing data refuses (exit 3) with .env as it was and the runner untouched', () => {
+  const noRecipient = world({ env: BASE_ENV(OLD).replace(/^DSH_BACKUP_RECIPIENT=.*\n/m, '') });
+  const before = noRecipient.env();
+  const r = noRecipient.run('artex-image', { input: ARTEX_LINE('a'), extraEnv: { STUB_HAS_DATA: '1' } });
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /DSH_BACKUP_RECIPIENT is not set/);
+  assert.equal(noRecipient.env(), before);
+  assert.ok(!noRecipient.called().some((c) => /sandbox-runner/.test(c)), 'the runner was not recreated');
+  const failing = world({ env: BASE_ENV(OLD) + ARTEX_LINE('b') });
+  const before2 = failing.env();
+  const r2 = failing.run('artex-image', { input: ARTEX_LINE('a'), extraEnv: { STUB_HAS_DATA: '1', STUB_BACKUP_FAIL: '1' } });
+  assert.equal(r2.status, 3, r2.stderr);
+  assert.match(r2.stderr, /the backup failed; nothing was changed/);
+  assert.equal(failing.env(), before2);
+  assert.ok(!failing.called().some((c) => /sandbox-runner/.test(c)));
+});
+
+test('artex-image: says how many ARTEX sandboxes are running and stops none of them', () => {
+  const w = world({ env: BASE_ENV(OLD) });
+  const r = w.run('artex-image', { input: ARTEX_LINE('a'), extraEnv: { STUB_ARTEX_RUNNING: '1' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /1 ARTEX sandbox\(es\) running now/);
+  assert.ok(!w.called().some((c) => /^docker (stop|kill|rm|restart)/.test(c)), 'a running sandbox is left alone');
+  const quiet = world({ env: BASE_ENV(OLD) });
+  assert.doesNotMatch(quiet.run('artex-image', { input: ARTEX_LINE('a') }).stdout, /running now/);
 });
 
 test('artex-image: a pull that fails changes nothing (.env as it was, the runner not touched)', () => {

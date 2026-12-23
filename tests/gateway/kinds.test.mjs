@@ -26,7 +26,7 @@ function fakeRunner() {
   const removed = [];
   return {
     boxes, created, removed,
-    async info(id) { const b = boxes.get(id); return b ? { running: b.running, startedAt: b.startedAt, llmManaged: true, volumeKey: b.volumeKey, kind: b.kind, targetsCurrent: b.targetsCurrent } : null; },
+    async info(id) { const b = boxes.get(id); return b ? { running: b.running, startedAt: b.startedAt, llmManaged: true, volumeKey: b.volumeKey, kind: b.kind, imageCurrent: b.imageCurrent, targetsCurrent: b.targetsCurrent } : null; },
     async create(id, _token, volumeKey = '', kind = 'dsh') { created.push({ id, volumeKey, kind }); boxes.set(id, { running: false, startedAt: null, volumeKey, kind }); },
     async start(id) { const b = boxes.get(id); b.running = true; b.startedAt = new Date().toISOString(); },
     async stop(id) { boxes.get(id).running = false; },
@@ -159,6 +159,29 @@ test('a stopped container the runner says lacks the configured scan targets is r
       g.m.cache.clear(); g.runner.boxes.set(demo.id, { running: false, startedAt: null, volumeKey: demo.volKey, kind: 'demo', targetsCurrent });
       await g.m.ensure(demo.id);
       assert.deepEqual(g.runner.removed, [], String(targetsCurrent));
+    }
+  } finally { g.close(); }
+});
+
+test('a stopped container the runner says was made from an older image is recreated (volumes kept); a running one is never removed, and no answer from an older runner changes nothing', async () => {
+  const g = await setup({ enabled: ['dsh', 'demo'] });
+  try {
+    const demo = g.store.createSandbox(g.uid, { name: 'Other', kind: 'demo' });
+    g.runner.boxes.set(demo.id, { running: false, startedAt: null, volumeKey: demo.volKey, kind: 'demo', imageCurrent: false });
+    await g.m.ensure(demo.id);
+    assert.deepEqual(g.runner.removed, [demo.id], 'removed, then made again from the current image');
+    assert.equal(g.runner.created.length, 1);
+    // running: a scan or a session may be in progress, and a sign-in renewal comes through the same path
+    g.m.cache.clear(); g.runner.removed.length = 0; g.runner.created.length = 0;
+    g.runner.boxes.set(demo.id, { running: true, startedAt: 't0', volumeKey: demo.volKey, kind: 'demo', imageCurrent: false });
+    await g.m.ensure(demo.id);
+    assert.deepEqual(g.runner.removed, [], 'a running container is not removed');
+    assert.deepEqual(g.runner.created, []);
+    // current, or no answer from an older runner: untouched
+    for (const imageCurrent of [true, undefined]) {
+      g.m.cache.clear(); g.runner.boxes.set(demo.id, { running: false, startedAt: null, volumeKey: demo.volKey, kind: 'demo', imageCurrent });
+      await g.m.ensure(demo.id);
+      assert.deepEqual(g.runner.removed, [], String(imageCurrent));
     }
   } finally { g.close(); }
 });
