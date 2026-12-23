@@ -1,0 +1,224 @@
+// Managed security scans of an account's verified domains (docs/design-scan-service.md, slice S1).
+//
+// The gateway keeps each job's state in its own database and moves it along from a timer; the thing that actually runs a scan is a BACKEND the
+// caller passes in. S1 ships no real backend (the throwaway ARTEX instance is slice S2), so in production nothing constructs a ScanManager and the
+// API answers 404; tests pass a fake. The backend contract, all async, one scan id each:
+//
+//   begin({ scanId, userId, host, profile, task })  create the instance and the task; resolves when the scan is running (throws if it cannot)
+//   poll(scanId)                                    -> 'running' | 'finished' | 'failed' | 'unknown' ('unknown': no such instance any more)
+//   collect(scanId)                                 -> { counts: { critical, high, medium, low } } (the findings themselves come in slice S3)
+//   stop(scanId)                                    ask the scan to stop (time limit, cancel); best effort
+//   remove(scanId)                                  remove the instance and its data; must be safe to call twice
+//
+// States: queued -> starting -> running -> collecting -> done | stopped | failed. A scan that is stopped or fails still goes through collecting, so
+// partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, start_failed, backend_failed, collect_failed, lost.
+import { SCAN_ACTIVE, ScanError } from './db.js';
+
+/** What the person can ask for. `auth_access` needs test credentials, which come with a later slice. */
+export const SCAN_PROFILES = Object.freeze({
+  web_api: Object.freeze({ label: 'Web and API', description: 'Pages, forms and API endpoints: input handling, access control and information disclosure.', focus: 'map the pages and API endpoints, then test input handling, access control and information disclosure' }),
+  recon_surface: Object.freeze({ label: 'External surface', description: 'What is exposed from the outside: services, files, headers and configuration.', focus: 'map what the host exposes from the outside, including files, headers, services and configuration, without exploiting anything' }),
+});
+
+/**
+ * What the gateway sends ARTEX for every scan, set explicitly because an omitted `turbo` means ON in ARTEX (`req.Turbo == nil || *req.Turbo`, read in the
+ * source) and the README says off. Turbo accepts the task's approval requests on its own, which a job nobody watches needs; the target gate (an
+ * approval for each new asset) is off for the same reason, and the scan is bounded instead by the instance's single-host egress proxy. These two are
+ * a decision for the owner (docs/design-scan-service.md); a test pins that both are sent.
+ */
+export const TASK_SETTINGS = Object.freeze({ turbo: true, target_gate: false, coverage_enabled: true, task_mode: 'coverage' });
+
+/**
+ * The task for one scan, built only from the verified host, a profile from the fixed menu and a number: no text from the person reaches ARTEX.
+ * ARTEX refuses a goal that names no target, so the host is written into it.
+ */
+export function buildTask(host, profile, timeoutSeconds) {
+  const p = SCAN_PROFILES[profile];
+  if (!p) throw new Error(`unknown scan profile: ${profile}`);
+  return {
+    name: `Scan of ${host}`,
+    description: `Security test of ${host}, which belongs to the person who asked for this test. Only this host is in scope.`,
+    goal: `Find and report the vulnerabilities of the web application at https://${host}: ${p.focus}. Report each finding with evidence.`,
+    timeout_seconds: timeoutSeconds,
+    coverage_profile: profile,
+    ...TASK_SETTINGS,
+  };
+}
+
+const COUNT_KEYS = ['critical', 'high', 'medium', 'low'];
+/** The counts a backend reported, or null when they are not four whole numbers: nothing else from the backend is stored. */
+function cleanCounts(c) {
+  if (c === null || typeof c !== 'object') return null;
+  const out = {};
+  for (const k of COUNT_KEYS) {
+    const n = c[k];
+    if (!Number.isInteger(n) || n < 0 || n > 1_000_000) return null;
+    out[k] = n;
+  }
+  return out;
+}
+
+const DAY_MS = 86_400_000;
+const REFUSAL_AUDIT_MS = 10 * 60 * 1000; // a refusal is written to the audit trail once per account and reason in this window
+
+export class ScanManager {
+  /** limits: { perDay, maxSeconds, pool, queueMax }. */
+  constructor({ store, backend, audit, log = () => {}, limits, now = Date.now, tickMs = 5000 }) {
+    this.store = store;
+    this.backend = backend;
+    this.audit = audit;
+    this.log = log;
+    this.limits = limits;
+    this.now = now;
+    this.tickMs = tickMs;
+    this.starting = new Set(); // scan ids whose begin() is in flight
+    this.refused = new Map(); // `${userId}:${reason}` -> when it was last written to the audit trail
+    this.ticking = false;
+    this.timer = null;
+  }
+
+  /** The seconds a scan may run when the person does not choose: the cap, at most half an hour. */
+  get defaultSeconds() { return Math.min(this.limits.maxSeconds, 1800); }
+
+  start() {
+    if (this.timer) return;
+    this.timer = setInterval(() => { this.tick().catch((e) => this.log(`scan tick failed: ${e.message}`)); }, this.tickMs);
+    this.timer.unref?.();
+  }
+  stop() {
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  #refuse(user, code, message, extra = {}) {
+    const key = `${user.id}:${code}`;
+    const last = this.refused.get(key);
+    if (last === undefined || this.now() - last >= REFUSAL_AUDIT_MS) {
+      this.refused.set(key, this.now());
+      this.audit.record('scan.refused', { userId: user.id, reason: code, ...extra });
+    }
+    throw new ScanError(code, message);
+  }
+
+  /**
+   * Queue a scan of one of the account's verified domains. The domain is chosen by id from the account's own list, never typed, and it is
+   * checked here again against the verified rows.
+   */
+  submit(user, { domainId, profile, timeoutSeconds }, ip = null) {
+    if (!Number.isSafeInteger(domainId) || domainId < 1) throw new ScanError('bad_request', 'Choose one of your verified domains.');
+    if (typeof profile !== 'string' || !Object.hasOwn(SCAN_PROFILES, profile)) throw new ScanError('bad_request', 'Choose a scan type from the list.');
+    const seconds = timeoutSeconds === undefined ? this.defaultSeconds : timeoutSeconds;
+    if (!Number.isInteger(seconds) || seconds < 300 || seconds > this.limits.maxSeconds) throw new ScanError('bad_request', `The time limit must be a whole number of seconds from 300 to ${this.limits.maxSeconds}.`);
+    const d = this.store.domainOf(user.id, domainId);
+    if (!d) throw new ScanError('not_found', 'No such domain.');
+    if (d.status !== 'verified') throw new ScanError('not_verified', 'Verify that domain before scanning it.');
+    if (this.store.activeScanCount(user.id) >= 1) this.#refuse(user, 'busy', 'You already have a scan queued or running. Wait for it to finish or cancel it.', { domain: d.domain });
+    if (this.store.scansCreatedSince(user.id, this.now() - DAY_MS) >= this.limits.perDay) this.#refuse(user, 'daily_limit', `You can start ${this.limits.perDay} scans a day. Try again later.`, { domain: d.domain });
+    if (this.store.scansIn(['queued']).length >= this.limits.queueMax) this.#refuse(user, 'queue_full', 'Scans are busy right now. Try again in a few minutes.', { domain: d.domain });
+    const scan = this.store.createScan(user.id, { domain: d.domain, profile, timeoutSeconds: seconds }, this.now());
+    this.audit.record('scan.created', { userId: user.id, scanId: scan.id, domain: scan.domain, profile, seconds, ip });
+    return scan;
+  }
+
+  /** Cancel one of the account's own scans. A queued one just stops; a started one is told to stop, and its partial findings are collected. */
+  async cancel(user, id, ip = null) {
+    const scan = this.store.scanOf(user.id, id);
+    if (!scan) throw new ScanError('not_found', 'No such scan.');
+    if (!SCAN_ACTIVE.includes(scan.status)) return scan; // already over: nothing to do
+    if (scan.status === 'queued') {
+      const moved = this.store.moveScan(id, ['queued'], 'stopped', { reason: 'cancelled', finishedAt: this.now() });
+      if (moved) this.audit.record('scan.cancelled', { userId: user.id, scanId: id, ip });
+      return this.store.scanById(id);
+    }
+    const moved = this.store.moveScan(id, ['starting', 'running'], 'collecting', { reason: 'cancelled' });
+    if (moved) {
+      this.audit.record('scan.cancelled', { userId: user.id, scanId: id, ip });
+      try { await this.backend.stop(id); } catch (e) { this.log(`scan ${id} stop failed: ${e.message}`); }
+    }
+    return this.store.scanById(id);
+  }
+
+  /** Scans that hold an instance (or are about to). */
+  #holding() { return this.store.scansIn(['starting', 'running', 'collecting']); }
+
+  /**
+   * One pass: move running scans on, finish collecting ones, start queued ones while the pool has room. Never overlaps itself.
+   * Also the recovery path after a restart: a scan the backend no longer knows is marked failed with what was collected (nothing).
+   */
+  async tick() {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      for (const scan of this.store.scansIn(['running'])) await this.#advance(scan);
+      for (const scan of this.store.scansIn(['collecting'])) if (!this.starting.has(scan.id)) await this.#finish(scan); // not while begin() is still making the instance
+      for (const scan of this.store.scansIn(['starting'])) if (!this.starting.has(scan.id)) await this.#lose(scan); // its begin() died with a restart
+      this.#startQueued();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  async #advance(scan) {
+    if (this.now() >= (scan.startedAt ?? 0) + scan.timeoutSeconds * 1000) {
+      if (this.store.moveScan(scan.id, ['running'], 'collecting', { reason: 'time_limit' })) {
+        try { await this.backend.stop(scan.id); } catch (e) { this.log(`scan ${scan.id} stop failed: ${e.message}`); }
+      }
+      return;
+    }
+    let state;
+    try { state = await this.backend.poll(scan.id); } catch (e) { this.log(`scan ${scan.id} poll failed: ${e.message}`); return; } // try again next tick
+    if (state === 'finished') this.store.moveScan(scan.id, ['running'], 'collecting');
+    else if (state === 'failed') this.store.moveScan(scan.id, ['running'], 'collecting', { reason: 'backend_failed' });
+    else if (state === 'unknown') await this.#lose(scan);
+  }
+
+  async #lose(scan) {
+    try { await this.backend.remove(scan.id); } catch (e) { this.log(`scan ${scan.id} remove failed: ${e.message}`); }
+    this.#end(scan.id, ['starting', 'running', 'collecting'], 'failed', { reason: 'lost' });
+  }
+
+  async #finish(scan) {
+    let counts = null;
+    let reason = scan.reason;
+    try {
+      counts = cleanCounts((await this.backend.collect(scan.id))?.counts);
+    } catch (e) {
+      this.log(`scan ${scan.id} collect failed: ${e.message}`);
+      reason ??= 'collect_failed';
+    }
+    try { await this.backend.remove(scan.id); } catch (e) { this.log(`scan ${scan.id} remove failed: ${e.message}`); }
+    const status = reason === null || reason === undefined ? 'done' : ['cancelled', 'time_limit'].includes(reason) ? 'stopped' : 'failed';
+    this.#end(scan.id, ['collecting'], status, { reason: reason ?? null, counts });
+  }
+
+  #end(id, from, status, patch) {
+    const done = this.store.moveScan(id, from, status, { ...patch, finishedAt: this.now() });
+    if (done) this.audit.record('scan.finished', { userId: done.userId, scanId: id, status, reason: done.reason });
+  }
+
+  #startQueued() {
+    let room = this.limits.pool - this.#holding().length;
+    for (const scan of this.store.scansIn(['queued'])) {
+      if (room <= 0) break;
+      if (!this.store.moveScan(scan.id, ['queued'], 'starting')) continue;
+      room -= 1;
+      this.starting.add(scan.id);
+      void this.#begin(scan);
+    }
+  }
+
+  async #begin(scan) {
+    try {
+      await this.backend.begin({ scanId: scan.id, userId: scan.userId, host: scan.domain, profile: scan.profile, task: buildTask(scan.domain, scan.profile, scan.timeoutSeconds) });
+      // A cancel while the instance was being made moved the scan on: do not resurrect it, and do not leave the instance behind.
+      if (this.store.moveScan(scan.id, ['starting'], 'running', { startedAt: this.now() })) this.audit.record('scan.started', { userId: scan.userId, scanId: scan.id });
+      else await this.backend.remove(scan.id).catch(() => {});
+    } catch (e) {
+      this.log(`scan ${scan.id} did not start: ${e.message}`);
+      await this.backend.remove(scan.id).catch(() => {});
+      this.#end(scan.id, ['starting', 'collecting'], 'failed', { reason: 'start_failed' });
+    } finally {
+      this.starting.delete(scan.id);
+    }
+  }
+}

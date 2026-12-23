@@ -62,6 +62,11 @@ export function loadConfig(env = process.env) {
     maxSandboxesPerUser: int('MAX_SANDBOXES_PER_USER', 25), // how many one person may create; 0 = no cap
     gaMeasurementId: gaId(env.GA_MEASUREMENT_ID), // Google Analytics 4 id (G-XXXX) for page views on the sign-in, dashboard and workspace pages; empty = no analytics (docs/analytics.md)
     sandboxWritesPerMinute: int('SANDBOX_WRITES_PER_MINUTE', 30), // creates, renames, deletes and switches one account may make per minute; 0 = no limit
+    // Managed scans (docs/design-scan-service.md). They only exist when a scan backend is wired in (slice S2); these are the limits for when it is.
+    scansPerDay: int('SCANS_PER_DAY', 3), // scans one account may start in 24 hours
+    scanMaxSeconds: int('SCAN_MAX_SECONDS', 3600), // the longest time limit a scan may be given
+    scanPool: int('SCAN_POOL', 2), // scans running at once, all accounts together
+    scanQueueMax: int('SCAN_QUEUE_MAX', 10), // scans waiting for a place; a full queue refuses new ones
     evictAfterIdleSeconds: int('EVICT_AFTER_IDLE_SECONDS', 300), // when full, only sandboxes idle this long may be stopped for a newcomer
     // The waiting room: when full and nothing can be stopped, a newcomer waits in line up to this long and is started as a place
     // frees, instead of being refused. 0 = refuse at once (the old behaviour). Only the first MAX_WAITING are admitted to the line.

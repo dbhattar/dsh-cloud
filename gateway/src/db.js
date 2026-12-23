@@ -40,6 +40,29 @@ export function cleanSandboxName(name) {
   return n.length >= 1 && n.length <= SANDBOX_NAME_MAX && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(n) ? n : null;
 }
 
+/** Why a scan request was refused: `code` is one of bad_request, invalid, not_found, not_verified, busy, daily_limit, queue_full, rate_limited. */
+export class ScanError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+/** Scan states: a scan is active until it reaches one of the last three. */
+export const SCAN_ACTIVE = Object.freeze(['queued', 'starting', 'running', 'collecting']);
+export const SCAN_FINAL = Object.freeze(['done', 'stopped', 'failed']);
+const scanRow = (r) => ({
+  id: Number(r.id),
+  userId: Number(r.user_id),
+  domain: r.domain,
+  profile: r.profile,
+  timeoutSeconds: Number(r.timeout_seconds),
+  status: r.status,
+  reason: r.reason ?? null,
+  counts: r.counts ? JSON.parse(r.counts) : null,
+  createdAt: Number(r.created_at),
+  startedAt: r.started_at === null ? null : Number(r.started_at),
+  finishedAt: r.finished_at === null ? null : Number(r.finished_at),
+});
 const domainRow = (r) => ({
   id: Number(r.id),
   userId: Number(r.user_id),
@@ -139,6 +162,21 @@ export class Store {
         UNIQUE (user_id, domain)
       );
       CREATE INDEX IF NOT EXISTS verified_domains_user ON verified_domains (user_id);
+      CREATE TABLE IF NOT EXISTS scans (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        domain TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        timeout_seconds INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        reason TEXT,
+        counts TEXT,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS scans_user ON scans (user_id, id);
+      CREATE INDEX IF NOT EXISTS scans_status ON scans (status);
     `);
     // Columns added after the first release: add them to databases that predate them.
     const columns = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
@@ -438,6 +476,52 @@ export class Store {
   /** Remove a domain (verified or not): it stops being allowed from the next time the account's scope is computed. */
   removeDomain(userId, id) {
     if (this.db.prepare('DELETE FROM verified_domains WHERE id = ? AND user_id = ?').run(id, userId).changes === 0) throw new DomainError('not_found', 'No such domain.');
+  }
+  // ---- scans: managed security scans of an account's verified domains (docs/design-scan-service.md) ----
+
+  /** Queue a scan. `domain` is the host as verified when the scan is made; the row keeps its own copy. */
+  createScan(userId, { domain, profile, timeoutSeconds }, now = Date.now()) {
+    const r = this.db.prepare('INSERT INTO scans (user_id, domain, profile, timeout_seconds, created_at) VALUES (?, ?, ?, ?, ?)').run(userId, domain, profile, timeoutSeconds, now);
+    return this.scanById(Number(r.lastInsertRowid));
+  }
+  scanById(id) {
+    const r = this.db.prepare('SELECT * FROM scans WHERE id = ?').get(id);
+    return r ? scanRow(r) : null;
+  }
+  /** One of the account's own scans, or null: another account's id is the same answer as an id that does not exist. */
+  scanOf(userId, id) {
+    const r = this.db.prepare('SELECT * FROM scans WHERE id = ? AND user_id = ?').get(id, userId);
+    return r ? scanRow(r) : null;
+  }
+  /** The account's scans, newest first. */
+  scansOf(userId, limit = 50) {
+    return this.db.prepare('SELECT * FROM scans WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(userId, limit).map(scanRow);
+  }
+  /** Scans in any of these states, oldest first (the queue is served in this order). */
+  scansIn(statuses) {
+    const marks = statuses.map(() => '?').join(',');
+    return this.db.prepare(`SELECT * FROM scans WHERE status IN (${marks}) ORDER BY id`).all(...statuses).map(scanRow);
+  }
+  activeScanCount(userId) {
+    const marks = SCAN_ACTIVE.map(() => '?').join(',');
+    return Number(this.db.prepare(`SELECT COUNT(*) AS n FROM scans WHERE user_id = ? AND status IN (${marks})`).get(userId, ...SCAN_ACTIVE).n);
+  }
+  scansCreatedSince(userId, since) {
+    return Number(this.db.prepare('SELECT COUNT(*) AS n FROM scans WHERE user_id = ? AND created_at >= ?').get(userId, since).n);
+  }
+  /**
+   * Move a scan from one of the `from` states to `to`, only if it is still in one of them (so two things advancing the same scan cannot both win).
+   * `patch` may set reason, counts, startedAt and finishedAt. Returns the new row, or null when the scan was no longer in a `from` state.
+   */
+  moveScan(id, from, to, patch = {}) {
+    const marks = from.map(() => '?').join(',');
+    const sets = ['status = ?'];
+    const args = [to];
+    for (const [key, col, f] of [['reason', 'reason', (v) => v], ['counts', 'counts', (v) => (v === null ? null : JSON.stringify(v))], ['startedAt', 'started_at', (v) => v], ['finishedAt', 'finished_at', (v) => v]]) {
+      if (Object.hasOwn(patch, key)) { sets.push(`${col} = ?`); args.push(f(patch[key])); }
+    }
+    const r = this.db.prepare(`UPDATE scans SET ${sets.join(', ')} WHERE id = ? AND status IN (${marks})`).run(...args, id, ...from);
+    return r.changes === 1 ? this.scanById(id) : null;
   }
   createSession(userId, ttlSeconds) {
     const token = newSessionToken();
