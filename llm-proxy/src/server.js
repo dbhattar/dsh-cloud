@@ -142,10 +142,32 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
     return fail(res, 404, 'not_found', 'Not found.');
   }
 
+  /**
+   * A slot under the per-user limits. When none is free it waits, up to LIMIT_WAIT_SECONDS: a request that waits costs nothing and no
+   * client has to change. It refuses at once when the wait could not help (a per-minute window that reopens later than the wait
+   * allows) and stops waiting when the client goes away. Quota and budget refusals are not handled here: waiting does not clear them.
+   */
+  async function acquireSlot(req, res, userId) {
+    const deadline = Date.now() + cfg.limitWaitSeconds * 1000;
+    let gone = false;
+    res.once('close', () => (gone = true));
+    let lease = limiter.acquire(userId);
+    while (!lease.ok && cfg.limitWaitSeconds > 0 && !gone) {
+      const left = deadline - Date.now();
+      if (left <= 0 || (lease.reason === 'rate' && lease.retryAfter * 1000 > left)) break;
+      const pause = lease.reason === 'rate' ? Math.min(left, lease.retryAfter * 1000) : Math.min(left, 100 + Math.random() * 150);
+      await new Promise((r) => setTimeout(r, pause));
+      lease = limiter.acquire(userId);
+    }
+    if (gone && lease.ok) lease.release();
+    return gone && lease.ok ? { ok: false, reason: 'gone', retryAfter: 1 } : lease;
+  }
+
   async function chat(req, res, userId) {
     const started = now();
-    const lease = limiter.acquire(userId);
+    const lease = await acquireSlot(req, res, userId);
     if (!lease.ok) {
+      if (lease.reason === 'gone') return; // the client left while waiting
       const msg = lease.reason === 'rate' ? 'Too many requests. Slow down.' : 'Too many requests in flight.';
       return fail(res, 429, 'rate_limited', msg, { 'retry-after': String(lease.retryAfter) });
     }

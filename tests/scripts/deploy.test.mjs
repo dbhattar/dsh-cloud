@@ -66,7 +66,7 @@ function world({ env = BASE_ENV(OLD), mode = 0o600 } = {}) {
     root, calls, envPath: join(root, '.env'),
     env: () => readFileSync(join(root, '.env'), 'utf8'),
     called: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(Boolean) : []),
-    run: (verb, { input = '', extraEnv = {}, sshCommand, script = SCRIPT } = {}) => spawnSync('sh', [script, ...(sshCommand === undefined ? [verb] : [])], {
+    run: (verb, { input = '', extraEnv = {}, sshCommand, script = SCRIPT } = {}) => spawnSync('sh', [script, ...(sshCommand === undefined ? [].concat(verb) : [])], {
       encoding: 'utf8', input,
       env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, DSH_DEPLOY_ROOT: root, STUB_CALLS: calls, STUB_ENV: join(root, '.env'), DEPLOY_POLLS: '2', DEPLOY_POLL_SECONDS: '0', DEPLOY_MIN_FREE_MB: '0', DEPLOY_ARTEX_MIN_FREE_MB: '0', DEPLOY_ROLLBACK_MIN_FREE_MB: '0',
         ...(sshCommand === undefined ? {} : { SSH_ORIGINAL_COMMAND: sshCommand }), ...extraEnv },
@@ -632,4 +632,44 @@ test('the ARTEX image wants more room than a release by default (it is about 9 G
   const src = readFileSync(SCRIPT, 'utf8');
   assert.match(src, /DEPLOY_MIN_FREE_MB:-6144/); assert.match(src, /DEPLOY_ARTEX_MIN_FREE_MB:-12288/); assert.match(src, /DEPLOY_ROLLBACK_MIN_FREE_MB:-200/);
   assert.match(src, /never prune volumes/);
+});
+
+test('restart SERVICE: recreates exactly that one service with the current .env, pulls nothing, changes nothing in .env, writes the log line', () => {
+  for (const svc of ['gateway', 'sandbox-runner', 'llm-proxy', 'egress-proxy', 'proxy']) {
+    for (const how of ['ssh', 'hand']) {
+      const w = world({ env: BASE_ENV(OLD, 'LIMIT_WAIT_SECONDS=45\n') }); const before = w.env();
+      const r = how === 'ssh' ? w.run('', { sshCommand: `restart ${svc}` }) : w.run(['restart', svc]);
+      assert.equal(r.status, 0, `${svc} (${how}): ${r.stderr}${r.stdout}`);
+      const ups = w.called().filter((c) => / up /.test(c));
+      assert.equal(ups.length, 1, 'one compose up');
+      assert.match(ups[0], new RegExp(`up -d --no-build --no-deps --force-recreate ${svc}$`), 'only that service, recreated, no build');
+      assert.ok(!w.called().some((c) => /compose.* pull|^docker pull|backup/.test(c)), 'nothing pulled, no backup');
+      assert.equal(w.env(), before, '.env is byte for byte as it was');
+      assert.match(readFileSync(join(w.root, '.deploy', 'log'), 'utf8'), new RegExp(`restart ${svc}\\n$`));
+      assert.ok(!r.stdout.includes('sk-super-secret') && !r.stderr.includes('sk-super-secret'), 'no secret printed');
+    }
+  }
+});
+
+test('restart: any other service name, no name, an extra word or anything shell-like is refused before a single command runs', () => {
+  const w = world();
+  for (const cmd of ['restart', 'restart ', 'restart all', 'restart bogus', 'restart gateway llm-proxy', 'restart gateway; id', 'restart $(id)', 'restart --all', 'restart ../gateway', 'restart Gateway',
+    'restart gateway\nrestart llm-proxy', 'restart  gateway', 'restart caddy', 'restart sandbox-runner ']) {
+    const r = w.run('', { sshCommand: cmd });
+    assert.equal(r.status, 2, `${JSON.stringify(cmd)} must be refused`);
+  }
+  assert.deepEqual(w.called(), [], 'nothing ran');
+});
+
+test('restart: a service that does not come back healthy exits 4 and leaves .env as it was; the preconditions refuse first, with nothing run', () => {
+  const w = world(); const before = w.env();
+  const r = w.run('', { sshCommand: 'restart gateway', extraEnv: { STUB_BAD: '^DOMAIN=' } });
+  assert.equal(r.status, 4, r.stdout + r.stderr);
+  assert.match(r.stderr, /did not come back healthy/);
+  assert.equal(w.env(), before);
+  const c = world(); assert.equal(c.run('', { sshCommand: 'restart gateway', extraEnv: { STUB_CURL_FAIL: '1' } }).status, 4, 'the gateway must also answer over HTTPS');
+  const open = world({ mode: 0o644 });
+  assert.equal(open.run('', { sshCommand: 'restart llm-proxy' }).status, 3);
+  assert.ok(!open.called().some((x) => / up /.test(x)), 'a refused restart recreates nothing');
+  const down = world(); assert.equal(down.run('', { sshCommand: 'restart llm-proxy', extraEnv: { STUB_DOCKER_DOWN: '1' } }).status, 3);
 });
