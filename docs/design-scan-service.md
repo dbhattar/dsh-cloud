@@ -143,6 +143,19 @@ The user's test account on the target is a secret of theirs. It is sent once ove
 3. Whether the user's optional "notes for the scanner" are allowed at all in the first release (they are the user's own prompt text, and an easy abuse and injection surface); the safest first release is no free text.
 4. Is a scan part of every plan, or a separately budgeted feature (tokens, see above)?
 
+## Spike results
+
+Run on 2026-12-23 and written up in [research-artex.md](research-artex.md#spike-results-a-real-scan-through-our-llm-proxy-2026-12-23); one 2.5 minute scan of a demo app, stopped by a 2M token cap. What it settles for this design:
+
+- **Unknown 7 (0.7.2 builds, a 0.7.1 volume migrates):** yes, and going back does not work (section "Spike results, 0.7.2 and isolation" there).
+- **Unknown 2 (start-up):** ready in about 5 s on an empty volume, sign-in bridge unchanged. Removal was not timed.
+- **Unknown 1 (unattended):** a goal-mode task with default settings started on creation and asked for nothing in 2.5 minutes. The coverage mode with the target gate on was not run.
+- **Unknown 3 (cost):** about 2.1M proxy tokens in 2.6 minutes, 94% of ARTEX's input being cache reads, which the proxy counts. A scan budget must be sized in millions, metered by the proxy (ARTEX's own counter lags and undercounts by about 13%), and a job's token budget needs a margin for the in-flight overshoot (7% here).
+- **Unknown 5 (report):** Markdown from `GET /api/report?task_id=`, JSON findings with evidence text, an outcome summary with tokens and wall time. The export formats and credential leakage are open.
+- **Unknown 6 (stop):** pause works and keeps the findings; cancel and timeout were not tried.
+- **New fact for the job design:** the goal must name the target or the task is refused, so the gateway must write the verified target into the goal.
+- **Still open:** unknown 4 (pinning scope), unknown 8, and everything about finished scans.
+
 ## Not verified
 
-Everything about ARTEX behaviour at runtime: nothing in this document was run. Start-up time, scan duration, token use of a scan through our llm-proxy, whether a task finishes unattended, what the findings export and the report contain, how cancel behaves, ARTEX's runner protocol, and whether the 0.7.2 image works in our kind. The 7 million token figure is a single reported run, not a measurement.
+Most of this document is still design. Run, once, in the spike above: start-up time, a goal-mode task starting unattended, token use through the llm-proxy for 2.5 minutes, pause, and the shape of the report and findings. Not run: a scan to its end, coverage mode, scope pinning, cancel and timeout, the export formats, ARTEX's runner protocol, the egress path, and anything through the gateway. The 7 million token figure is still a single reported run; the spike's own figure is a 2.6 minute window.
