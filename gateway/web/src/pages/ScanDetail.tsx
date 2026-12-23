@@ -31,7 +31,13 @@ function TimeBar({ scan, now }: { scan: ScanItem; now: number }) {
     <div className={styles.timeBox}>
       <div className={styles.timeText}><span>{scan.startedAt === null ? 'Waiting to start' : `${formatDuration(p.elapsed)} of ${formatDuration(scan.timeoutSeconds)}`}</span><span>{scan.startedAt === null ? '' : `${pct}%`}</span></div>
       <div className={styles.track} role="progressbar" aria-label="Time used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><span className={styles.fill} style={{ width: `${pct}%` }} /></div>
-      <p className={styles.fine}>The scan ends by itself at the time limit. Results are read when it ends.</p>
+      {scan.budgetUsed !== null && (
+        <>
+          <div className={styles.timeText}><span>Work used</span><span>{Math.round(scan.budgetUsed * 100)}%</span></div>
+          <div className={styles.track} role="progressbar" aria-label="Work used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(scan.budgetUsed * 100)}><span className={styles.fill} style={{ width: `${Math.round(scan.budgetUsed * 100)}%` }} /></div>
+        </>
+      )}
+      <p className={styles.fine}>The scan ends by itself at the time limit or when it has used its allowed work, whichever comes first. Results are read when it ends.</p>
     </div>
   );
 }

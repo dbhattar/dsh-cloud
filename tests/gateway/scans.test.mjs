@@ -315,3 +315,71 @@ test('findingsOf answers null for another account\'s scan, the same as for one t
   assert.equal(w.store.findingsOf(other.id, scan.id), null);
   assert.equal(w.store.findingsOf(u.id, 99999), null);
 });
+
+// ---- P2b: the budget stop and the finished hook ----
+
+async function runningScan(w, user = w.users[0], opts = {}) {
+  const scan = w.scans.submit(user, { domainId: w.verified(user, `d${user.id}${opts.n ?? ''}.example.org`), profile: 'web_api', timeoutSeconds: 3600, ...(opts.body ?? {}) });
+  await w.scans.tick(); await settle();
+  assert.equal(status(w, scan.id), 'running');
+  return scan;
+}
+
+test('budget stop: a running scan whose model budget is spent is stopped, its partial findings are kept, and it ends as stopped with the reason budget', async () => {
+  const w = world();
+  w.backend.usage = async () => ({ used: 3_000_000, budget: 3_000_000, exhausted: true });
+  const scan = await runningScan(w);
+  await w.scans.tick();
+  assert.ok(w.backend.calls.some(([c, id]) => c === 'stop' && id === scan.id), 'the backend is told to stop (ARTEX keeps running after the proxy refuses it)');
+  await w.scans.tick();
+  const end = w.store.scanById(scan.id);
+  assert.deepEqual([end.status, end.reason], ['stopped', 'budget']);
+  assert.deepEqual(end.counts, { critical: 0, high: 1, medium: 2, low: 0 }, 'partial findings kept');
+  assert.ok(w.backend.calls.some(([c, id]) => c === 'remove' && id === scan.id), 'and the instance is removed');
+});
+
+test('budget stop: not spent changes nothing and the share used is remembered; a failing or missing usage call changes nothing', async () => {
+  const w = world();
+  w.backend.usage = async () => ({ used: 750_000, budget: 3_000_000, exhausted: false });
+  const scan = await runningScan(w);
+  await w.scans.tick();
+  assert.equal(status(w, scan.id), 'running');
+  assert.equal(w.scans.budgetUsed(scan.id), 0.25);
+  w.backend.usage = async () => { throw new Error('proxy down'); };
+  await w.scans.tick();
+  assert.equal(status(w, scan.id), 'running', 'a proxy that cannot be asked does not end a scan');
+  assert.ok(w.logs.some((l) => /usage failed/.test(l)));
+  w.backend.usage = async () => ({ used: 'x', budget: null, exhausted: true });
+  await w.scans.tick();
+  assert.equal(status(w, scan.id), 'running', 'nonsense numbers are not believed');
+  delete w.backend.usage;
+  await w.scans.tick();
+  assert.equal(status(w, scan.id), 'running', 'a backend without usage is as before');
+  w.backend.usage = async () => ({ used: 1, budget: 0, exhausted: false });
+  await w.scans.tick();
+  assert.equal(w.scans.budgetUsed(scan.id), 0, 'no budget set: nothing used up');
+  w.backend.state.set(scan.id, 'finished');
+  await w.scans.tick(); await w.scans.tick();
+  assert.equal(status(w, scan.id), 'done');
+  assert.equal(w.scans.budgetUsed(scan.id), null, 'forgotten once the scan is over');
+});
+
+test('onFinished: called once per scan that ends, with the scan as it ended; not for a queued scan that is cancelled; a throwing hook does not touch the scan', async () => {
+  const w = world();
+  const seen = [];
+  w.scans.onFinished = (s) => { seen.push([s.id, s.status, s.reason, s.notify]); throw new Error('mail broke'); };
+  const a = await runningScan(w, w.users[0], { n: 'a', body: { notify: true } });
+  w.backend.state.set(a.id, 'finished');
+  await w.scans.tick(); await w.scans.tick(); await w.scans.tick();
+  assert.deepEqual(seen, [[a.id, 'done', null, true]], 'once, though several ticks followed');
+  assert.equal(status(w, a.id), 'done');
+  assert.ok(w.logs.some((l) => /onFinished failed: mail broke/.test(l)));
+  const q = w.scans.submit(w.users[1], { domainId: w.verified(w.users[1], 'q.example.org'), profile: 'web_api' });
+  await w.scans.cancel(w.users[1], q.id);
+  assert.equal(status(w, q.id), 'stopped');
+  assert.equal(seen.length, 1, 'cancelling a scan that never started sends nothing');
+  const c = await runningScan(w, w.users[2], { n: 'c' });
+  await w.scans.cancel(w.users[2], c.id);
+  await w.scans.tick(); await w.scans.tick();
+  assert.deepEqual(seen.at(-1).slice(0, 3), [c.id, 'stopped', 'cancelled']);
+});

@@ -121,6 +121,15 @@ export function createProxy({ cfg, store, log = console.log, fetchImpl = fetch, 
       const days = Number(new URL(req.url, 'http://x').searchParams.get('days') ?? 14);
       return sendJson(res, 200, { days: store.dailySeries(days, now()), global: globalReport() });
     }
+    // One scan job's model use against its budget, for the gateway to end a scan that has spent it (ARTEX keeps running after the proxy refuses it).
+    const sm = /^\/admin\/scans\/([^/]*)$/.exec(path);
+    if (sm && req.method === 'GET') {
+      const sandboxId = userId(sm[1]);
+      if (sandboxId === null || sandboxId < 1) return fail(res, 400, 'invalid_request', 'sandboxId must be a positive integer.');
+      const used = store.scanJobUsed(sandboxId);
+      const budget = cfg.scanJobTokenBudget;
+      return sendJson(res, 200, { used, budget, exhausted: budget > 0 && used >= budget });
+    }
     const m = /^\/admin\/(tokens|usage)(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(path);
     if (m?.[1] === 'tokens' && req.method === 'DELETE') {
       const id = userId(m[2]);

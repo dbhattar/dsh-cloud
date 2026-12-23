@@ -1160,3 +1160,36 @@ test('store: a database made before scan budgets gains the columns, keeps its to
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- the gateway asks how much of a scan's budget is used (P2b), to end a scan that has spent it ----
+
+test('admin: GET /admin/scans/ID returns the job\'s tokens, its budget and whether it is spent; only with the admin secret; hostile ids are 400', async () => {
+  const h = await harness({ env: { DAILY_TOKEN_QUOTA: '0', MONTHLY_TOKEN_QUOTA: '0', SCAN_JOB_TOKEN_BUDGET: '100', SCAN_DAILY_TOKEN_QUOTA: '0' } });
+  try {
+    const scan = await scanToken(h);
+    const at = async (id = SCAN_ID) => (await h.adminCall(`/admin/scans/${id}`)).json();
+    assert.deepEqual(await at(), { used: 0, budget: 100, exhausted: false });
+    for (let i = 0; i < 3; i++) assert.equal((await h.chat(scan)).status, 200);
+    assert.deepEqual(await at(), { used: 90, budget: 100, exhausted: false });
+    assert.equal((await h.chat(scan)).status, 200);
+    assert.deepEqual(await at(), { used: 120, budget: 100, exhausted: true });
+    assert.deepEqual(await at(SCAN_ID + 1), { used: 0, budget: 100, exhausted: false }, 'another job is its own count');
+    assert.equal((await h.adminCall(`/admin/scans/${SCAN_ID}`, 'GET', undefined, 'wrong-secret')).status, 401);
+    for (const bad of ['x', '0', '-1', '1e3', '1234567890', '9007199254740993', '..%2f1', '1/2']) assert.notEqual((await h.adminCall(`/admin/scans/${bad}`)).status, 200, bad);
+    assert.equal((await h.adminCall(`/admin/scans/${SCAN_ID}`, 'POST', {})).status, 404, 'read only');
+    assert.equal((await h.adminCall(`/admin/scans/${SCAN_ID}`, 'DELETE')).status, 404);
+  } finally {
+    await h.close();
+  }
+});
+
+test('admin: a scan budget of 0 means unlimited and is never reported as spent', async () => {
+  const h = await harness({ env: { DAILY_TOKEN_QUOTA: '0', MONTHLY_TOKEN_QUOTA: '0', SCAN_JOB_TOKEN_BUDGET: '0', SCAN_DAILY_TOKEN_QUOTA: '0' } });
+  try {
+    const scan = await scanToken(h);
+    for (let i = 0; i < 3; i++) await h.chat(scan);
+    assert.deepEqual(await (await h.adminCall(`/admin/scans/${SCAN_ID}`)).json(), { used: 90, budget: 0, exhausted: false });
+  } finally {
+    await h.close();
+  }
+});

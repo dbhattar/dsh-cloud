@@ -135,7 +135,8 @@ test('LlmProxyClient sends the admin secret and maps the admin API', async () =>
   assert.equal(await c.issueToken(4), 't');
   assert.equal(await c.revoke(4), null);
   assert.deepEqual(await c.usage(4), { day: { used: 1 } });
-  assert.deepEqual(seen.map((s) => [s.method, s.path]), [['POST', '/admin/tokens'], ['DELETE', '/admin/tokens/4'], ['GET', '/admin/usage/4']]);
+  assert.deepEqual(await c.scanUsage(900_000_007), { day: { used: 1 } });
+  assert.deepEqual(seen.map((s) => [s.method, s.path]), [['POST', '/admin/tokens'], ['DELETE', '/admin/tokens/4'], ['GET', '/admin/usage/4'], ['GET', '/admin/scans/900000007']]);
   assert.ok(seen.every((s) => s.auth === 'Bearer S'));
   assert.equal(JSON.parse(seen[0].body).userId, 4);
   const bad = new LlmProxyClient({ socketPath: '/x.sock', adminSecret: 'S', requestImpl: async () => ({ status: 401, text: 'no' }) });

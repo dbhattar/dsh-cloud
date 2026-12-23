@@ -42,7 +42,7 @@ async function world({ readyAfter = 0, task = undefined } = {}) {
     async listScans() { return [...instances.keys()].map((userId) => ({ userId, running: true, kind: 'artex' })); },
   };
   const llmCalls = [];
-  const llm = { issueToken: async (u, s, o) => { llmCalls.push(['issue', u, s, o?.scan === true]); return 'dshu_faketoken'; }, revokeSandbox: async (u, s) => { llmCalls.push(['revoke', u, s]); if (llm.failRevoke) throw new Error('proxy down'); }, failRevoke: false };
+  const llm = { issueToken: async (u, s, o) => { llmCalls.push(['issue', u, s, o?.scan === true]); return 'dshu_faketoken'; }, scanUsage: async (s) => { llmCalls.push(['usage', s]); return { used: 5, budget: 10, exhausted: false }; }, revokeSandbox: async (u, s) => { llmCalls.push(['revoke', u, s]); if (llm.failRevoke) throw new Error('proxy down'); }, failRevoke: false };
   const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
   const logs = [];
   const backend = new ArtexScanBackend({ runner, llm, cfg, log: (m) => logs.push(m), ownerOf: (scanId) => (scanId === 404 ? undefined : 7), address: () => ({ host: '127.0.0.1', port: srv.address().port }), readyTimeoutMs: 1000, readyEveryMs: 1, sleep: () => new Promise((r) => setImmediate(r)) });
@@ -185,5 +185,15 @@ test('sweep removes the instances of scans that are not active and leaves the ac
     assert.equal(n, 1, 'only scan 3 was removed');
     assert.deepEqual([...w.instances.keys()].sort(), [scanSandboxId(1), scanSandboxId(2)], 'the active one stays, the failed one is tried again next time');
     assert.match(w.logs.join('\n'), /could not remove instance/);
+  } finally { w.close(); }
+});
+
+test('usage: asks the llm-proxy about this scan\'s instance id, and refuses without a proxy', async () => {
+  const w = await world();
+  try {
+    assert.deepEqual(await w.backend.usage(12), { used: 5, budget: 10, exhausted: false });
+    assert.deepEqual(w.llmCalls, [['usage', 900_000_012]], 'the instance id, not the scan row id');
+    w.backend.llm = null;
+    assert.throws(() => w.backend.usage(12), /not configured/);
   } finally { w.close(); }
 });

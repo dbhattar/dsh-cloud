@@ -183,3 +183,16 @@ test('a database made before options existed gets the two columns, old rows read
   store.db.prepare('UPDATE scans SET options = ? WHERE id = ?').run('[1,2]', s.id);
   assert.equal(store.scanById(s.id).options, null);
 });
+
+test('the view says whether an email can be sent (only when mail is on), and a scan item carries the share of its work used', async () => {
+  const off = await world();
+  const on = await world({ env: { MAIL_PROVIDER: 'mailgun', MAILGUN_API_KEY: 'key-abc', MAILGUN_DOMAIN: 'mg.example.com', MAIL_FROM: 'Framewrite <noreply@mg.example.com>' } });
+  try {
+    assert.equal((await off.call('GET', '/gw/api/scans')).json.canNotify, false);
+    assert.equal((await on.call('GET', '/gw/api/scans')).json.canNotify, true);
+    const dom = on.verified(on.a, 'app.example.org');
+    const made = await on.call('POST', '/gw/api/scans', { body: { domainId: dom, preset: 'quick', notify: true } });
+    assert.equal(made.json.scans[0].notify, true);
+    assert.equal(made.json.scans[0].budgetUsed, null, 'not known until it runs');
+  } finally { off.close(); on.close(); }
+});

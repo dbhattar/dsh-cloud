@@ -503,3 +503,47 @@ test('the waitlist admin routes need an admin, like every admin route', async ()
   }
   assert.equal(g.store.listWaitlist().length, 1);
 });
+
+// ---- the note that a scan is over (P2b) ----
+
+test('scan finished: sent only when the scan asked for it, mail is on and the account has not opted out; carries counts and a link and nothing the scan found', async () => {
+  const g = await gateway();
+  try {
+    const u = g.user('scan@example.com');
+    const scan = (over = {}) => ({ id: 41, userId: u.id, domain: 'app.example.org', status: 'done', counts: { critical: 1, high: 2, medium: 3, low: 4 }, notify: true, ...over });
+    const r = g.server.mail.scanFinished(scan());
+    await g.flush();
+    assert.equal(g.sent.length, 1);
+    const m = g.sent[0];
+    assert.equal(m.to, 'scan@example.com');
+    assert.match(m.subject, /scan of app\.example\.org finished/);
+    assert.match(m.text, /Found: 1 critical, 2 high, 3 medium, 4 low\./);
+    assert.match(m.text, /https:\/\/localhost\/gw\/scans\/41/);
+    assert.match(m.text, /gw\/mail\/stop\?u=\d+&t=/, 'with the opt-out link');
+    assert.ok(r.queued !== false);
+
+    assert.equal(g.server.mail.scanFinished(scan({ notify: false })).queued, false, 'not asked for');
+    g.server.mail.scanFinished(scan({ status: 'stopped', counts: null })); await g.flush();
+    assert.match(g.sent[1].subject, /stopped before it was done/);
+    assert.match(g.sent[1].text, /No results were recorded\./);
+    g.server.mail.scanFinished(scan({ status: 'failed' })); await g.flush();
+    assert.match(g.sent[2].subject, /did not complete/);
+
+    g.store.setMailNotices(u.id, false);
+    assert.deepEqual(g.server.mail.scanFinished(scan()), { queued: false, reason: 'opted_out' });
+    g.store.setMailNotices(u.id, true);
+    g.store.db.prepare('UPDATE users SET suspended_at = ? WHERE id = ?').run(Date.now(), u.id);
+    assert.deepEqual(g.server.mail.scanFinished(scan()), { queued: false, reason: 'opted_out' }, 'a suspended account is not mailed');
+    assert.equal(g.sent.length, 3, 'nothing more was sent');
+    assert.equal(g.server.mail.scanFinished({ ...scan(), userId: 99999 }).queued, false, 'an account that is gone');
+  } finally { g.close(); }
+});
+
+test('scan finished: with mail off (the log provider) nothing is sent', async () => {
+  const g = await gateway({}, { real: false });
+  try {
+    const u = g.user('off@example.com');
+    assert.deepEqual(g.server.mail.scanFinished({ id: 1, userId: u.id, domain: 'a.example.org', status: 'done', counts: null, notify: true }), { queued: false, reason: 'off' });
+    assert.equal(g.sent.length, 0);
+  } finally { g.close(); }
+});
