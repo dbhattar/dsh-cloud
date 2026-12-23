@@ -1,0 +1,148 @@
+# Design: ARTEX as a managed scan service, not a sandbox the user logs into
+
+Written 2026-12-22. **Status: design only. Nothing here is built.** Claims are marked **(read)** (read in source, not run), **(reported)** (told to us by the owner from a real run, not measured by us) or **(assumed)**. ARTEX facts come from an untrusted clone of `baarai/artex` at commit `1a42d61` (2026-12-22, after release 0.7.2), read with `git grep`; none of it has been run by a script of ours. The spike in the last section exists to turn the open ones into measurements.
+
+Related: [research-artex.md](research-artex.md) (the tool and today's `artex` sandbox kind), [design-verified-domains.md](design-verified-domains.md) (which targets an account may scan), [design-pentest-pipeline.md](design-pentest-pipeline.md) and [design-pentest-auto-trigger.md](design-pentest-auto-trigger.md) (the operator's own scans, whose results sanitiser and ARTEX questions U1 to U6 this document reuses), [plan-phase-6.md](plan-phase-6.md) (D2, S6-14 to S6-16), [security-review.md](security-review.md).
+
+## Summary
+
+Today an account that has the `artex` kind gets a whole ARTEX panel in its own sandbox and signs in to it through the gateway. This document proposes the opposite: **the user never sees ARTEX.** They use a **Scans page** in our UI: pick one of their verified domains, pick a scan type and a time limit, press start. The gateway runs ARTEX under the hood, on an operator-owned instance, collects the findings and the report, cleans them, stores them against the account, and shows them in our UI.
+
+Three decisions carry the design:
+
+1. **The gateway, not ARTEX, is the tenant boundary.** ARTEX has no per-user data (below). Every job, finding and report is stored in the gateway's database under one account, and ARTEX is only ever called by the gateway.
+2. **One scan, one throwaway instance** (option A below), not one shared instance. "Reuse" means one operator-owned kind, a queue and a pool size, not shared state between users.
+3. **The target comes from the account's verified domains and nothing else.** The user cannot type a scope, a proxy, an approval rule or a free target. The gateway fixes every ARTEX setting that decides what the scan may touch.
+
+## Why not give users the ARTEX panel, and why not share one panel
+
+Found by reading the 2026-12-22 source **(read)**:
+
+- **ARTEX has no per-user data.** The `tasks` table in `db/schema.sql` has no user or owner column; `users` exists to sign in. The 313 signed-in routes in `server/server.go` all use one permission, `perm.Authenticated` (7 more are public), so any signed-in ARTEX user can list, read and control every task and finding. The `companies` table groups assets; it is not access control. Two accounts on one panel would see each other's targets and findings.
+- **Our kind runs ARTEX with its own isolation off** (`ARTEX_ALLOW_UNISOLATED=1`, `ARTEX_SANDBOX=off`), because ARTEX's isolation needs root, capabilities and the Docker socket, which our sandboxes do not have ([research-artex.md](research-artex.md)). The panel's banner says agent shells run with the server's identity and may read its signing and secret keys and its database credentials. With one user per sandbox the blast radius is that user's own sandbox. With a shared panel, hostile content on user A's target could steer the model into reading user B's targets and findings from the same database.
+- **ARTEX does have a real isolation mode**: a panel that holds the secrets, a runner that holds the Docker socket, and one disposable worker container plus one egress proxy per task ([ARTEX `docs/SANDBOX.md`](https://github.com/baarai/artex/blob/main/docs/SANDBOX.md), read). Using it means our runner would have to serve ARTEX's runner protocol; the Docker socket stays with our runner only ([AGENTS.md](../AGENTS.md) and [runner/README.md](../runner/README.md)).
+
+## Options
+
+| | How | Isolation between users | Cost and risk |
+| --- | --- | --- | --- |
+| **A. One throwaway instance per scan (recommended first)** | The existing `artex` kind, owned by an operator account. A job creates an instance, runs one task, the gateway exports the results, and the instance and its volumes are removed. A pool size caps how many run at once | Strong: nothing from one user survives for the next, and the degraded-isolation warning is contained to one scan of one user's own target | A new instance per scan: start-up time and a 2 GB, 2 CPU instance per running scan (unmeasured). No change to ARTEX. Concurrency is the pool size |
+| B. One shared ARTEX in its real sandbox mode | Our runner implements ARTEX's runner API; the panel is long-lived, workers are per task | Strong if the runner is done right; tenancy is still ours (see above) | Best density; the largest build; ARTEX's runner API is not read yet, and its workers under gVisor are not tried |
+| C. One shared degraded instance | The kind as it is, shared | **Not acceptable** for several users | — |
+
+Option A needs nothing from ARTEX and reuses what already exists: the kind, the runner's per-sandbox egress proxy for exactly the verified names ([design-verified-domains.md](design-verified-domains.md)), and the llm-proxy token per sandbox. B is the density upgrade once there is a measured reason.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph user["Account's browser"]
+    UI["Scans page<br/>start, watch, read results"]
+  end
+  subgraph gw["Gateway (the tenant boundary)"]
+    API["Scans API<br/>session, same-origin, limits"]
+    DB[("scans, findings, reports<br/>per account")]
+    Q["Job queue<br/>per-account and global limits"]
+    SAN["Sanitiser<br/>untrusted model and target text"]
+  end
+  subgraph run["Runner (sole Docker socket holder)"]
+    INST["Throwaway ARTEX instance<br/>one scan, own network,<br/>own egress proxy"]
+  end
+  LLM["llm-proxy<br/>token for this job, metered to the account"]
+  TGT["Target: a verified domain"]
+  UI --> API
+  API --> DB
+  API --> Q
+  Q -->|create, with the one verified host| INST
+  Q -->|API calls as the only ARTEX client| INST
+  INST --> LLM
+  INST -->|strict egress proxy| TGT
+  INST -->|findings, report| SAN
+  SAN --> DB
+```
+
+### A job
+
+```mermaid
+flowchart TD
+  S1["queued"] --> S2["starting<br/>instance created, signed in"]
+  S2 --> S3["running<br/>task created with fixed settings"]
+  S3 --> S4["collecting<br/>findings and report read"]
+  S4 --> S5["done"]
+  S3 -->|time limit, cancel, or ARTEX failed| S6["stopped or failed<br/>partial findings kept"]
+  S6 --> S4
+  S5 --> S7["instance and volumes removed"]
+  S6 --> S7
+```
+
+The gateway keeps the job's state in its own database, not in the instance, so a gateway or runner restart resumes the job: the existing reconcile loop already finds instances by label, and a job whose instance is gone is marked failed with what was collected.
+
+## What the user sees and sets
+
+Mapped to ARTEX's task fields (`createTaskReq` in `server/server.go`, **read**):
+
+| In our UI | ARTEX field | Decided by |
+| --- | --- | --- |
+| Target: one of the account's verified domains | scope, `company` and goal text are built by the gateway from it | gateway; the user picks from a list, never types a host |
+| Scan type: web and API, authenticated access, external surface | `coverage_profile` (`web_api`, `auth_access`, `recon_surface`) with `task_mode: coverage` | gateway maps a fixed menu |
+| Time limit, within a cap | `timeout_seconds` | user, capped by plan |
+| Optional test credentials for the target | `credentials[]` (`domain`, `username`, `password`, `note`) | user; see "Credentials" |
+| Optional notes for the scanner | appended to `goal` inside a fixed template | user, length-limited, treated as untrusted ([threats](#thinking-like-an-attacker)) |
+| Start, cancel | task create, `POST /api/tasks/{id}/control` | user |
+| Results: findings with severity, class, endpoint, evidence; the report; an export; "retest this finding" | `GET /api/exploration/findings`, `/findings/{id}`, `GET /api/report?task=`, `POST /api/exploration/findings/{id}/retests` | gateway reads, sanitises and stores; user reads our copy |
+
+**Not exposed:** chat, intercept and approval rules, scope edits, custom tools and MCP servers, model profile choice, Turbo and the target gate. The gateway sets them, always explicitly: in the source `Turbo: req.Turbo == nil || *req.Turbo` **(read)**, so an omitted `turbo` means **on**, while ARTEX's README says Turbo is off by default. The gateway must send `turbo` and `target_gate` in every create call and a test must check it.
+
+## Limits, cost and capacity
+
+- **Per account:** one running scan at a time at first, a daily count, a time cap, and targets only from the verified list (itself capped at 10 per account). A refusal is audited once.
+- **Global:** a pool size (instances running at once) and a queue length; a full queue answers "try later" without creating anything.
+- **Model cost is large, and the current quota will not hold it.** One real ARTEX run the owner reported on 2026-12-22 used 90 model turns over 23 minutes and **7,054,500 input tokens (6,836,096 of them cache reads) and 77,435 output tokens (reported)**. The llm-proxy default is `DAILY_TOKEN_QUOTA=500000` and `MONTHLY_TOKEN_QUOTA=5000000` per account, so a single scan would use more than the whole day, and most of a month. Whether cache reads count against the quota depends on the provider's `usage` field and was not checked. Scans need their own token budget per job and per day, set from measurement (spike S0).
+- **Instance cost (unmeasured):** the kind's limits are 2 GB and 2 CPUs; the image is about 8.8 GB (0.7.1) and its start-up time (database creation, ARTEX start, sign-in) is not known. A warm spare is an option if start-up is slow.
+
+## Credentials the user gives for a target
+
+The user's test account on the target is a secret of theirs. It is sent once over HTTPS, stored encrypted in the gateway (a key from the runner secret family, never the database alone), passed to the instance only at job start, shown back masked, and deleted with the instance and, on request, from the gateway when the job ends. It never appears in logs, the audit trail, error text or the findings the user reads. The scanner can read it (it must), so a scan with credentials runs against a target the user owns: this is what verified domains are for. Whether ARTEX writes a credential into a report or a finding is unknown and is part of the sanitiser's job and of the spike.
+
+## Thinking like an attacker
+
+- **Who can call it?** Only a signed-in account, for its own jobs; another account's job id answers like one that does not exist. A browser write with a cookie is refused when its `Origin` is another site. ARTEX has no port reachable from a browser or from another sandbox: only the gateway reaches it, with credentials only the gateway can compute (as in `#artexPassword` today).
+- **What if the input is hostile?** The target is an id of a verified domain row, never a string used in a command. Notes and credentials have a type, a size and a character set. Anything else is a plain 4xx.
+- **The target is the attacker.** Everything ARTEX reads from a site, and everything the model writes about it, is untrusted. A page can carry instructions meant for the model (prompt injection). The instance is why that is survivable: it holds one user's one job, its egress proxy lists one host, its llm token is that job's, and it is removed when the job ends. Findings and reports are treated as text from the target: no HTML, no links followed, no content into a shell, a prompt or a notification unfiltered; the pentest pipeline's sanitiser design ([design-pentest-pipeline.md](design-pentest-pipeline.md)) is the starting point.
+- **What if the caller is a script?** Starting a scan creates an instance and spends model tokens: per-account concurrency and daily limits, a global pool cap, an audit record for each start, refusal and stop.
+- **What does it leak?** Another account's targets or findings (ruled out by one-job-one-instance and by per-account rows); ARTEX's keys (inside the instance, gone with it); the user's credentials (above); model content in logs (not logged, as for the llm-proxy).
+- **What is the least it needs?** The instance has no route to the gateway, to other sandboxes or to the open egress proxy; it reaches the llm-proxy and one verified host only. The gateway needs the runner only to create, start, stop and remove, as today.
+
+## Slices (each its own branch)
+
+| Slice | What | Tests |
+| --- | --- | --- |
+| **S0 spike** (Lima VM, throwaway `spk-*` resources only) | Answer the unknowns below with measurements, in a doc | measured, not asserted |
+| S1 | Gateway: `scans` table, API, audit, limits, the Scans page, against a **fake ARTEX** (the fake panel in `tests/gateway/domain-egress.test.mjs` is the pattern) | gateway tests; a browser check as a fresh user |
+| S2 | Runner and gateway: the operator-owned throwaway instance per job (create with the one verified host, remove after), pool cap | runner tests with the in-memory daemon; one Docker test on Lima |
+| S3 | Results: read, sanitise, store, show, export; retest | sanitiser tests with hostile findings (HTML, links, control characters, instructions to the model) |
+| S4 | Token budget per job and per day in the llm-proxy for scan tokens | proxy tests |
+
+## Unknowns the spike must answer
+
+| # | Question | Why it matters |
+| --- | --- | --- |
+| 1 | Does a coverage-mode task with Turbo on and the target gate on run unattended to the end, or stop on an approval nobody answers (pentest U1)? | Whether a job can finish without a person |
+| 2 | Time to start an instance on an empty volume (database, ARTEX, sign-in), and time to remove it | Pool size, warm spares |
+| 3 | Real duration and tokens of a scan of a small site, by coverage profile, and whether cache reads count in the llm-proxy | Time caps and the scan token budget |
+| 4 | Can scope be pinned so a task cannot widen it: the fields to send, and what the API does with a goal that names another host (recent commits seed exact-host scope from the goal and limit Turbo to the operator's scope) | The core safety property |
+| 5 | What `findings/export` and `GET /api/report` return, which fields are stable, and whether a credential can appear in them (pentest U3, U4, U6) | Sanitiser and retest |
+| 6 | What `control` does on cancel and on timeout: are partial findings readable afterwards | The "stopped" state |
+| 7 | Does a 0.7.2 image build and run in our kind, and does a migrated 0.7.1 volume start (the 0.7.2 bump and what was read for it are in [research-artex.md](research-artex.md), section "Upgrade from 0.7.1 to 0.7.2", once that branch is merged) | A prerequisite for all of this |
+| 8 | Is ARTEX's real sandbox mode (option B) workable under gVisor with our runner serving its API | Whether B is realistic later |
+
+## Decisions for the owner
+
+1. Option A first, B later if scan volume justifies it?
+2. Targets limited to verified domains only, no free-form target (assumed above)?
+3. Whether the user's optional "notes for the scanner" are allowed at all in the first release (they are the user's own prompt text, and an easy abuse and injection surface); the safest first release is no free text.
+4. Is a scan part of every plan, or a separately budgeted feature (tokens, see above)?
+
+## Not verified
+
+Everything about ARTEX behaviour at runtime: nothing in this document was run. Start-up time, scan duration, token use of a scan through our llm-proxy, whether a task finishes unattended, what the findings export and the report contain, how cancel behaves, ARTEX's runner protocol, and whether the 0.7.2 image works in our kind. The 7 million token figure is a single reported run, not a measurement.
