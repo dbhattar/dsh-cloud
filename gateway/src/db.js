@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { hashToken, newSessionToken } from './auth.js';
 import { DomainError, MAX_DOMAINS_PER_USER, cleanDomain } from './domains.js';
+import { CredentialError, MAX_PER_ACCOUNT, MAX_PER_DOMAIN } from './scan-credentials.js';
 
 /**
  * Sandbox ids (docs/plan-multi-sandbox.md). A user's first sandbox has the SAME id as the user, so every container, volume and
@@ -165,6 +166,18 @@ export class Store {
         UNIQUE (user_id, domain)
       );
       CREATE INDEX IF NOT EXISTS verified_domains_user ON verified_domains (user_id);
+      CREATE TABLE IF NOT EXISTS scan_credentials (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        domain_id INTEGER NOT NULL REFERENCES verified_domains(id),
+        label TEXT NOT NULL,
+        username TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (domain_id, label)
+      );
+      CREATE INDEX IF NOT EXISTS scan_credentials_user ON scan_credentials (user_id);
       CREATE TABLE IF NOT EXISTS scans (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL REFERENCES users(id),
@@ -487,7 +500,39 @@ export class Store {
   }
   /** Remove a domain (verified or not): it stops being allowed from the next time the account's scope is computed. */
   removeDomain(userId, id) {
+    this.db.prepare('DELETE FROM scan_credentials WHERE domain_id = ? AND user_id = ?').run(id, userId); // a login is useless without its domain
     if (this.db.prepare('DELETE FROM verified_domains WHERE id = ? AND user_id = ?').run(id, userId).changes === 0) throw new DomainError('not_found', 'No such domain.');
+  }
+  // ---- test accounts for authenticated scans (gateway/src/scan-credentials.js): the secret is stored sealed and is never listed ----
+
+  /** The account's test accounts for one of its domains, oldest first. No secret, sealed or not, is returned. */
+  credentialsOf(userId, domainId) {
+    return this.db.prepare('SELECT id, domain_id, label, username, created_at, updated_at FROM scan_credentials WHERE user_id = ? AND domain_id = ? ORDER BY created_at, id').all(userId, domainId)
+      .map((r) => ({ id: r.id, domainId: r.domain_id, label: r.label, username: r.username, createdAt: r.created_at, updatedAt: r.updated_at }));
+  }
+  /** The sealed secret of one of the account's own test accounts, or null. Only the code that hands it to the scanner may ask. */
+  sealedCredential(userId, id) {
+    return this.db.prepare('SELECT domain_id, username, secret FROM scan_credentials WHERE id = ? AND user_id = ?').get(id, userId) ?? null;
+  }
+  addCredential(userId, domainId, { label, username, sealed }, now = Date.now()) {
+    const d = this.domainOf(userId, domainId);
+    if (!d || d.status !== 'verified') throw new CredentialError('not_found', 'No such domain.');
+    if (this.credentialsOf(userId, domainId).length >= MAX_PER_DOMAIN) throw new CredentialError('limit', `A domain can hold up to ${MAX_PER_DOMAIN} test accounts.`);
+    if (this.db.prepare('SELECT COUNT(*) AS n FROM scan_credentials WHERE user_id = ?').get(userId).n >= MAX_PER_ACCOUNT) throw new CredentialError('limit', `You can hold up to ${MAX_PER_ACCOUNT} test accounts.`);
+    try {
+      const r = this.db.prepare('INSERT INTO scan_credentials (user_id, domain_id, label, username, secret, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(userId, domainId, label, username, sealed, now, now);
+      return Number(r.lastInsertRowid);
+    } catch (e) {
+      if (/UNIQUE/.test(String(e?.message))) throw new CredentialError('invalid', 'This domain already has a test account with that name.');
+      throw e;
+    }
+  }
+  /** Replace the username and secret of one of the account's own test accounts. */
+  replaceCredential(userId, id, { username, sealed }, now = Date.now()) {
+    if (this.db.prepare('UPDATE scan_credentials SET username = ?, secret = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(username, sealed, now, id, userId).changes === 0) throw new CredentialError('not_found', 'No such test account.');
+  }
+  removeCredential(userId, id) {
+    if (this.db.prepare('DELETE FROM scan_credentials WHERE id = ? AND user_id = ?').run(id, userId).changes === 0) throw new CredentialError('not_found', 'No such test account.');
   }
   // ---- scans: managed security scans of an account's verified domains (docs/design-scan-service.md) ----
 

@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell, NotEnabled } from '../AppShell.tsx';
 import { Button, ErrorNote, inputClass } from '../controls.tsx';
+import { TestAccounts } from './TestAccounts.tsx';
 import styles from './Domains.module.css';
 
 /** One domain as /gw/api/domains lists it (gateway/src/server.js, domainItem). */
@@ -110,6 +111,7 @@ export function Domains({ email, isAdmin, enabled = true, sandboxUi = false }: {
                   ) : (
                     <p className={styles.fine}>Verified{d.verifiedAt ? ` on ${date(d.verifiedAt)}` : ''}. You can remove the TXT record from your DNS now, though keeping it does no harm.</p>
                   )}
+                  {d.status === 'verified' && <TestAccounts domainId={d.id} domain={d.domain} />}
                 </div>
                 <div className={styles.actions}>
                   {d.status !== 'verified' && <Button type="button" className={styles.check} disabled={busy !== null} onClick={() => void run(d.id, () => call('POST', `/gw/api/domains/${d.id}/verify`))}>{busy === d.id ? 'Checking…' : 'Check now'}</Button>}
