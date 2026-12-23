@@ -44,6 +44,17 @@ export class Docker {
     if (r.status !== 200) throw new Error(`docker inspect ${name} -> ${r.status}`);
     return JSON.parse(r.buf.toString());
   }
+  /**
+   * The id of the image a reference (a tag or name@sha256:digest) names on this daemon, or null when the daemon does not have it (not
+   * pulled or built yet). A reference with anything outside the characters of an image name is refused before a request is made.
+   */
+  async imageId(ref) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$/.test(ref) || ref.includes('..')) throw new Error('invalid image reference');
+    const r = await this.request('GET', `/images/${ref}/json`);
+    if (r.status === 404) return null;
+    if (r.status !== 200) throw new Error(`docker image inspect -> ${r.status}`);
+    return JSON.parse(r.buf.toString()).Id ?? null;
+  }
   /** Network JSON, or null if it does not exist. */
   async inspectNetwork(name) {
     const r = await this.request('GET', `/networks/${encodeURIComponent(name)}`);

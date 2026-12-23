@@ -193,7 +193,7 @@ test('lifecycle through the client: create, start, info, logs, list, stop, remov
     assert.equal(docker.created[0].name, 'dsh-sbx-1');
     assert.ok(docker.created[0].spec.Env.includes('LLM_PROXY_TOKEN=dshu_abc'));
     await client.start(1);
-    assert.deepEqual(await client.info(1), { running: true, startedAt: 't1', llmManaged: true, volumeKey: '', kind: 'dsh', targetsCurrent: true, exitCode: null, oomKilled: false });
+    assert.deepEqual(await client.info(1), { running: true, startedAt: 't1', llmManaged: true, volumeKey: '', kind: 'dsh', imageCurrent: true, targetsCurrent: true, exitCode: null, oomKilled: false });
     assert.match(await client.logs(1), /token=abc/);
     assert.deepEqual(await client.list(), [{ userId: 1, running: true, kind: 'dsh' }]);
     await client.stop(1);
@@ -210,7 +210,7 @@ test('info says why a stopped sandbox is not running (exit code, out of memory),
     docker.state.running = false;
     docker.state.exitCode = 137;
     docker.state.oomKilled = true;
-    assert.deepEqual(await client.info(1), { running: false, startedAt: 't1', llmManaged: true, volumeKey: '', kind: 'dsh', targetsCurrent: true, exitCode: 137, oomKilled: true });
+    assert.deepEqual(await client.info(1), { running: false, startedAt: 't1', llmManaged: true, volumeKey: '', kind: 'dsh', imageCurrent: true, targetsCurrent: true, exitCode: 137, oomKilled: true });
   });
 });
 

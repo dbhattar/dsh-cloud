@@ -33,7 +33,9 @@
 # line the same way (<DSH_IMAGE_PREFIX>-sandbox-artex@sha256:<64 hex>), pulls the image first and changes nothing if the pull fails, writes
 # ARTEX_SANDBOX_IMAGE into .env (the other lines are kept, mode 600), recreates ONLY the runner so it starts new ARTEX sandboxes from that image (running
 # sandboxes are separate containers and are not touched), waits for health, and on failure puts the previous value back (exit 4). The image is about
-# 9 GB, so this verb wants DEPLOY_ARTEX_MIN_FREE_MB (default 12288) free before it pulls.
+# 9 GB, so this verb wants DEPLOY_ARTEX_MIN_FREE_MB (default 12288) free before it pulls. After the pull and before anything is written it takes the same encrypted backup as `deploy`
+# (a stack that holds data needs DSH_BACKUP_RECIPIENT; a failed backup refuses with nothing changed), because ARTEX sandboxes are recreated from the new image at their next
+# start and ARTEX migrates its database forward there, one way. It says how many ARTEX sandboxes are running at that moment; they are not stopped.
 # `restart SERVICE` is for a setting that lives in .env or in the compose file and that a running container never re-reads (a limit, a model name, a
 # timeout): it takes the lock, runs the same checks as a deploy, and runs `docker compose up -d --no-build --no-deps --force-recreate SERVICE` for that one
 # service. No image is pulled, no image line and no other line of .env is changed, no other service is touched, and no sandbox is stopped (sandboxes are
@@ -257,6 +259,21 @@ save_env_copy() {
     || { rm -rf "$STATE/env.last-good.new" 2>/dev/null || true; die 3 "could not save a copy of .env in $STATE (is the disk full?). Nothing was changed"; }
 }
 
+# ---- the backup that comes first ----
+# Over existing data an encrypted backup is taken before anything changes (DSH_BACKUP_RECIPIENT is required then, and a failed backup refuses with nothing
+# changed, exit 3). On a server with no data yet there is nothing to back up. Used by deploy and by artex-image.
+backup_first() { # $1 = what is about to change, for the refusal text
+  if docker volume inspect dshcloud_gateway-data >/dev/null 2>&1; then
+    say "encrypted backup before touching anything"
+    recipient="$(envval DSH_BACKUP_RECIPIENT)"
+    [ -n "$recipient" ] || die 3 "DSH_BACKUP_RECIPIENT is not set in .env: refusing to $1 over existing data without an encrypted backup (nothing was changed)"
+    "$ROOT/scripts/backup.sh" --encrypt-to "$recipient" >/dev/null || die 3 "the backup failed; nothing was changed"
+    note "backup taken and verified"
+  else
+    note "no data on this server yet: no backup needed"
+  fi
+}
+
 # ---- common checks ----
 preflight() {
   [ -f "$ENV_FILE" ] || die 3 "$ENV_FILE does not exist (create it first: docs/deploy-first-vps.md)"
@@ -303,15 +320,7 @@ cmd_deploy() {
   [ -s "$STATE/before.env" ] && check_lines "$STATE/before.env" "$PREFIX" || first=1
   if cmp -s "$input" "$STATE/before.env" 2>/dev/null; then note "these digests are already the release in .env; the stack is brought up to date anyway"; fi
 
-  if docker volume inspect dshcloud_gateway-data >/dev/null 2>&1; then
-    say "encrypted backup before touching anything"
-    recipient="$(envval DSH_BACKUP_RECIPIENT)"
-    [ -n "$recipient" ] || die 3 "DSH_BACKUP_RECIPIENT is not set in .env: refusing to deploy over existing data without an encrypted backup (nothing was changed)"
-    "$ROOT/scripts/backup.sh" --encrypt-to "$recipient" >/dev/null || die 3 "the backup failed; nothing was changed"
-    note "backup taken and verified"
-  else
-    note "no data on this server yet: no backup needed"
-  fi
+  backup_first deploy
 
   say "writing the release into .env and starting it"
   write_env "$input" || die 3 "$ENV_WRITE_FAILED; nothing was changed"
@@ -374,12 +383,18 @@ cmd_artex_image() {
   if cmp -s "$input" "$STATE/artex-before.env" 2>/dev/null; then note "this is already the image in .env; the runner is brought up to date anyway"; fi
   say "pulling it (nothing changes if this fails)"
   docker pull "$ref" >/dev/null || die 3 "could not pull $ref (nothing was changed)"
+  # An ARTEX sandbox that is not running is recreated from the new image at its next start, and ARTEX migrates its database forward then, with no way
+  # back (a rollback is a restore), so the backup is taken first. A running sandbox is left alone: it is upgraded after it stops. Its database is copied
+  # while it runs (scripts/backup.sh does not stop sandboxes), which the output says; stop it from the dashboard first for a copy that is certain to be clean.
+  running="$(docker ps --filter label=dsh-cloud.kind=artex --filter status=running --format '{{.Names}}' 2>/dev/null | grep -c . || true)"
+  if [ "${running:-0}" -gt 0 ]; then note "$running ARTEX sandbox(es) running now: their databases are copied while they run, and each is upgraded the next time it starts after it stops"; fi
+  backup_first "put a new ARTEX image in place"
   say "writing it into .env and recreating the runner"
   set_artex "$input" || die 3 "$ENV_WRITE_FAILED; the image was pulled but nothing else was changed"
   if start_runner; then
     mkdir -p "$STATE"; ( umask 077; [ ! -s "$STATE/artex-before.env" ] || cp "$STATE/artex-before.env" "$STATE/artex-previous.env"; cp "$input" "$STATE/artex-current.env" )
     printf '%s artex-image %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "${ref##*@sha256:}" | cut -c1-12)" >> "$STATE/log"
-    say "done"; note "new ARTEX sandboxes start from this image; running sandboxes keep what they started from until they are restarted"
+    say "done"; note "new ARTEX sandboxes start from this image; an existing one that is not running is recreated from it (volumes kept) at its next start, and a running one keeps its container until it stops"
     exit 0
   fi
   say "the runner did not come up with it; putting the previous value back"

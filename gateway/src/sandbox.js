@@ -297,6 +297,15 @@ export class SandboxManager {
       await this.runner.remove(userId);
       info = null;
     }
+    if (info && !info.running && info.imageCurrent === false) {
+      // The container was made from an older sandbox image than the one the runner uses now (a release, or for ARTEX a new ARTEX_SANDBOX_IMAGE). The volumes
+      // (workspace, database) stay and the new container starts from the new image. Only while it is not running, so a scan or a session is never cut off by a
+      // release, and an older runner that does not report this (undefined) changes nothing. An ARTEX database is migrated forward on that first start.
+      this.log(`sandbox ${userId}: its image is not the current one, recreating`);
+      this.#audit('sandbox.recreate', userId, { reason: 'image' });
+      await this.runner.remove(userId);
+      info = null;
+    }
     this.setStage(userId, 'prepare', { resumed: Boolean(info) });
     if (!info) {
       await this.#create(userId);

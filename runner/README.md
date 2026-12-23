@@ -9,7 +9,7 @@ API on the compose network, which sandboxes never join (`Authorization: Bearer R
 | Route | Effect |
 | --- | --- |
 | `GET /v1/sandboxes` | `[{ userId, running }]` |
-| `GET /v1/sandboxes/:id` | `{ running, startedAt, llmManaged, exitCode, oomKilled }` or 404 (`exitCode` is null while running; the gateway's crash watchdog reads both) |
+| `GET /v1/sandboxes/:id` | `{ running, startedAt, llmManaged, volumeKey, kind, imageCurrent, targetsCurrent, exitCode, oomKilled }` or 404 (`exitCode` is null while running; the gateway's crash watchdog reads both). `imageCurrent` is false when the container was made from an image other than the one this runner would use now (compared by image id, so a rebuilt tag counts; true when it cannot tell: no image id on the record, the daemon does not have the configured image, or the lookup failed). The gateway recreates a stopped container with a false `imageCurrent`, volumes kept |
 | `POST /v1/sandboxes/:id` `{ llmToken? }` | create, 409 if it exists |
 | `POST /v1/sandboxes/:id/start` | start, 409 `stale_network` if its network was recreated |
 | `POST /v1/sandboxes/:id/stop` | stop |

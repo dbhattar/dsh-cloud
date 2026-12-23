@@ -21,7 +21,7 @@ export class RunnerClient {
     return { status: res.status, data: res.status === 204 ? null : await res.json() };
   }
 
-  /** { running, startedAt, llmManaged, volumeKey, kind, targetsCurrent, exitCode, oomKilled }, or null when the user has no container. */
+  /** { running, startedAt, llmManaged, volumeKey, kind, imageCurrent, targetsCurrent, exitCode, oomKilled }, or null when the user has no container. */
   async info(userId, egressHosts) {
     // `egressHosts` (an ARTEX account's verified domains) makes targetsCurrent mean "carries the operator's targets AND these".
     const q = egressHosts ? `?egressHosts=${encodeURIComponent(egressHosts.join(','))}` : '';
