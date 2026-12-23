@@ -14,6 +14,7 @@ import { SandboxError, ScanError } from './db.js';
 import { SCAN_PROFILES } from './scans.js';
 import { DEFAULT_PRESET, FOCUS_AREAS, MAX_SKIP_PATHS, MAX_START_PATHS, SCAN_PRESETS } from './scan-options.js';
 import { exportJson, exportMarkdown, tally, tallyClasses } from './scan-findings.js';
+import { CredentialError, cleanCredential, createVault } from './scan-credentials.js';
 import { DomainError, TXT_LABEL, checkTxt, txtName, txtValue } from './domains.js';
 import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 
@@ -46,6 +47,8 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
   const sandboxWriteLimiter = new RateLimiter(Math.max(1, cfg.sandboxWritesPerMinute ?? 30), 60 * 1000); // per account: each create, delete and switch makes the runner do real work
   const HOME = cfg.sandboxUi ? SANDBOXES_PAGE : SCANS_HOME; // where sign-in and a hidden page lead
   const scanWriteLimiter = new RateLimiter(10, 60 * 1000); // per account: each scan start and cancel makes the backend do real work
+  const credentialWriteLimiter = new RateLimiter(10, 60 * 1000); // per account: every add, replace and removal of a test account
+  const vault = createVault(cfg.runnerSecret);
   const domainWriteLimiter = new RateLimiter(20, 60 * 1000); // per account: every declare, check and removal
   const domainCheckLimiter = new RateLimiter(10, 10 * 60 * 1000); // per account and domain: each check is a DNS lookup made on the caller's behalf
   const domainCheckAccountLimiter = new RateLimiter(60, 60 * 60 * 1000); // per account across all its domains
@@ -56,7 +59,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
   const resetLimiter = new RateLimiter(20, 60 * 60 * 1000); // looks at and uses of a reset link, per address of the caller
   // Each limiter only ever forgot a key when that same key was asked about again, so keys minted by a caller (an email per request)
   // stayed for ever. A timer sweeps them (and each limiter caps its own size).
-  const limiters = [domainWriteLimiter, domainCheckLimiter, domainCheckAccountLimiter, sandboxWriteLimiter, loginLimiter, loginIpLimiter, loginEmailLimiter, feedbackLimiter, signupLimiter, inviteLookupLimiter, forgotLimiter, waitlistLimiter, resetLimiter];
+  const limiters = [credentialWriteLimiter, domainWriteLimiter, domainCheckLimiter, domainCheckAccountLimiter, sandboxWriteLimiter, loginLimiter, loginIpLimiter, loginEmailLimiter, feedbackLimiter, signupLimiter, inviteLookupLimiter, forgotLimiter, waitlistLimiter, resetLimiter];
   const sweeper = setInterval(() => limiters.forEach((l) => l.sweep()), 5 * 60 * 1000);
   sweeper.unref();
 
@@ -208,13 +211,13 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
       if (!/^[\w.-]+$/.test(name) || name.includes('..') || !type) return send(res, 404, 'Not found', { 'content-type': 'text/plain' });
       try {
         const body = await readFile(new URL(name, WEB_DIST));
-        return send(res, 200, req.method === 'HEAD' ? '' : body, { 'content-type': type, 'cache-control': /-[\w]{8}\.\w+$/.test(name) ? 'public, max-age=31536000, immutable' : 'public, max-age=3600' });
+        return send(res, 200, req.method === 'HEAD' ? '' : body, { 'content-type': type, 'cache-control': /-[\w-]{8}\.\w+$/.test(name) ? 'public, max-age=31536000, immutable' : 'public, max-age=3600' });
       } catch {
         return send(res, 404, 'Not found', { 'content-type': 'text/plain' });
       }
     }
     if (path === '/gw/healthz') return send(res, 200, 'ok', { 'content-type': 'text/plain' });
-    if (['POST', 'PATCH', 'DELETE'].includes(req.method) && !sameOrigin(req)) return send(res, 403, 'Forbidden', { 'content-type': 'text/plain' });
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !sameOrigin(req)) return send(res, 403, 'Forbidden', { 'content-type': 'text/plain' });
 
     const query = new URL(req.url, 'http://x').searchParams;
     const loginOptions = { product: cfg.sandboxUi ? 'workspace' : 'scans', allowSignup: true, inviteRequired: !cfg.allowSignup, canReset: mailer.enabled, canJoinWaitlist: !cfg.allowSignup };
@@ -547,6 +550,52 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
       return json(res, 202, manager.status(activeOf(user)));
     }
 
+    const credRoute = /^\/gw\/api\/domains\/([1-9][0-9]{0,15})\/accounts(?:\/([1-9][0-9]{0,15}))?$/.exec(path);
+    if (credRoute) {
+      const domainId = Number(credRoute[1]);
+      const credId = credRoute[2] ? Number(credRoute[2]) : null;
+      const CRED_STATUS = { not_found: 404, limit: 409, invalid: 400, bad_request: 400, rate_limited: 429 };
+      const credView = () => ({ accounts: store.credentialsOf(user.id, domainId) });
+      try {
+        // Same gate as the domains themselves: ARTEX accounts only, and another account's domain is the answer for one that does not exist.
+        if (!kindsFor(user).includes('artex') || !store.domainOf(user.id, domainId)) return json(res, 404, { error: 'not found' });
+        const allowed = credId === null ? ['GET', 'POST'] : ['PUT', 'DELETE'];
+        if (!allowed.includes(req.method)) return json(res, 404, { error: 'not found' });
+        if (req.method !== 'GET') {
+          const key = String(user.id);
+          if (credentialWriteLimiter.blocked(key)) {
+            if (credentialWriteLimiter.firstBlock(key)) audit.record('credential.rate_limited', { userId: user.id, ip: clientIp(req) });
+            throw new CredentialError('rate_limited', 'Too many changes in a short time. Wait a minute and try again.');
+          }
+          credentialWriteLimiter.fail(key);
+        }
+        if (req.method === 'GET') return json(res, 200, credView());
+        if (req.method === 'DELETE') {
+          const row = store.sealedCredential(user.id, credId);
+          if (!row || row.domain_id !== domainId) throw new CredentialError('not_found', 'No such test account.');
+          store.removeCredential(user.id, credId);
+          audit.record('credential.removed', { userId: user.id, domainId, credentialId: credId, ip: clientIp(req) });
+          return json(res, 200, credView());
+        }
+        let body;
+        try { body = await readJson(req); } catch { throw new CredentialError('bad_request', 'The request body must be a JSON object of up to 4 KB.'); }
+        if (req.method === 'POST') {
+          const c = cleanCredential(body);
+          const id = store.addCredential(user.id, domainId, { label: c.label, username: c.username, sealed: vault.seal(c.password, user.id, domainId) });
+          audit.record('credential.added', { userId: user.id, domainId, credentialId: id, ip: clientIp(req) });
+          return json(res, 201, credView());
+        }
+        const row = store.sealedCredential(user.id, credId);
+        if (!row || row.domain_id !== domainId) throw new CredentialError('not_found', 'No such test account.');
+        const c = cleanCredential({ ...(body !== null && typeof body === 'object' && !Array.isArray(body) ? body : {}), label: 'x' });
+        store.replaceCredential(user.id, credId, { username: c.username, sealed: vault.seal(c.password, user.id, domainId) });
+        audit.record('credential.replaced', { userId: user.id, domainId, credentialId: credId, ip: clientIp(req) });
+        return json(res, 200, credView());
+      } catch (e) {
+        if (e instanceof CredentialError) return json(res, CRED_STATUS[e.code] ?? 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
     const domainRoute = /^\/gw\/api\/domains(?:\/([1-9][0-9]{0,15})(\/verify)?)?$/.exec(path);
     if (domainRoute) {
       const id = domainRoute[1] ? Number(domainRoute[1]) : null;

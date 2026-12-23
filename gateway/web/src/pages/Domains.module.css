@@ -79,3 +79,12 @@
   .copyLabel { grid-column: 1 / -1; }
   .check, .small, .copyButton, .addButton { min-height: var(--gw-touch); }
 }
+
+.accounts { margin-top: 12px; padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l3); display: grid; gap: 10px; }
+.accountsSummary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.accountsSummary:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 4px; }
+.accountList { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.accountRow { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.accountName { flex: 1; min-width: 0; display: grid; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+.accountForm { display: grid; gap: 8px; }
+.accountButtons { display: flex; align-items: center; gap: 8px; }
