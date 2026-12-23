@@ -15,7 +15,7 @@ async function world(env = {}) {
   const a = store.createUser('alice@example.com', hashPassword('a-long-password-1'));
   const b = store.createUser('bob@example.com', hashPassword('a-long-password-1'));
   const removed = [];
-  const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '100', ...env });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '100', ...env });
   const runner = { diskUsage: async () => [], list: async () => [], info: async () => null, remove: async (id) => { removed.push(id); } };
   const manager = new SandboxManager({ runner, cfg, log: () => {}, volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id) });
   const server = createGateway({ cfg, store, manager, log: () => {} });

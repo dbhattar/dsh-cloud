@@ -15,7 +15,7 @@ after(() => servers.forEach((s) => { s.closeAllConnections(); s.close(); }));
 async function gateway(env = {}) {
   const store = new Store(':memory:');
   const lines = [];
-  const server = createGateway({ cfg: loadConfig({ ...base, ...env }), store, manager: { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: async () => ({}), status: () => ({}) }, log: (l) => lines.push(l), audit: new Audit({ store, log: (l) => lines.push(l) }) });
+  const server = createGateway({ cfg: loadConfig({ SANDBOX_UI: 'true', ...base, ...env }), store, manager: { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: async () => ({}), status: () => ({}) }, log: (l) => lines.push(l), audit: new Audit({ store, log: (l) => lines.push(l) }) });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   servers.push(server);
   const url = `http://127.0.0.1:${server.address().port}`;

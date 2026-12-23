@@ -28,7 +28,7 @@ async function start({ runnerDown = false, proxyDown = false } = {}) {
   const port = await new Promise((r) => { const sv = net.createServer().listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => r(p)); }); });
   const base = `http://127.0.0.1:${port}`;
   const store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789' });
   const quota = { value: 500_000 };
   const proxyQuota = () => ({ key: 'dailyTokenQuota', group: 'Model allowances', label: 'Daily tokens per user', description: 'Input plus output tokens one user may use per UTC day.', unit: 'tokens', min: 1000, max: 10 ** 10, zero: 'unlimited', applies: 'Right away, for the next request', default: 500_000, value: quota.value, source: quota.value === 500_000 ? 'default' : 'admin', updatedAt: null });
   const boxes = new Map([[1, true], [2, true]]);

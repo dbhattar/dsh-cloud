@@ -43,7 +43,29 @@ function SandboxFacts() {
   );
 }
 
+/** The same, for a visitor to the scanning product (the sandbox pages are hidden). */
+const SCAN_FACTS: ReadonlyArray<{ title: string; body: string }> = [
+  { title: 'Only your own domains', body: 'You prove you control a domain with a DNS record before anything is scanned.' },
+  { title: 'Nothing to install', body: 'Each scan runs in its own throwaway environment, which is deleted when the scan ends.' },
+  { title: 'Results you can read and keep', body: 'Findings come with their evidence, and you can download a report.' },
+  { title: 'Careful by design', body: 'The scanner can reach only the domain you chose, and text from your site is treated as untrusted.' },
+];
+
+function ScanFacts() {
+  return (
+    <section className={styles.facts} aria-labelledby="scan-facts-title">
+      <h2 id="scan-facts-title" className={styles.factsTitle}>How scanning works</h2>
+      <ul className={styles.factsList}>
+        {SCAN_FACTS.map((f) => (
+          <li key={f.title}><strong>{f.title}.</strong> {f.body}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 interface Props {
+  product?: 'workspace' | 'scans' | undefined;
   error?: string | undefined;
   notice?: string | undefined;
   canReset?: boolean | undefined;
@@ -56,7 +78,8 @@ interface Props {
   mode?: 'login' | 'signup' | undefined;
 }
 
-export function Login({ error, notice, canReset = false, canJoinWaitlist = false, allowSignup, inviteRequired = false, invite = null, next = null, email = null, mode = 'login' }: Props) {
+export function Login({ error, notice, canReset = false, canJoinWaitlist = false, allowSignup, inviteRequired = false, invite = null, next = null, email = null, mode = 'login', product = 'workspace' }: Props) {
+  const scanning = product === 'scans';
   // One form at a time, chosen with the tabs. The server decides which one opens first (an invite link or a failed sign-up opens Create account).
   const [tab, setTab] = useState<'login' | 'signup'>(allowSignup ? mode : 'login');
   const signInForm = (
@@ -89,7 +112,7 @@ export function Login({ error, notice, canReset = false, canJoinWaitlist = false
     </div>
   );
   return (
-    <Card title={tab === 'signup' ? 'Create your account' : 'Welcome back'} aside={<SandboxFacts />} subtitle={tab === 'signup' ? 'It takes a minute. Your sandboxes and files stay private to you.' : 'Sign in to open your sandboxes.'}>
+    <Card title={tab === 'signup' ? 'Create your account' : 'Welcome back'} aside={scanning ? <ScanFacts /> : <SandboxFacts />} subtitle={scanning ? (tab === 'signup' ? 'It takes a minute. Verify a domain you control, then scan it.' : 'Sign in to scan the domains you own.') : (tab === 'signup' ? 'It takes a minute. Your sandboxes and files stay private to you.' : 'Sign in to open your sandboxes.')}>
       {notice && <p className={styles.good} role="status">{notice}</p>}
       {error && <ErrorNote>{error}</ErrorNote>}
       {tabs}

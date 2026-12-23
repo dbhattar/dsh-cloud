@@ -36,7 +36,7 @@ test('sandbox management: the switcher switches and links to the grid, where cre
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_RUNNING_PER_USER: '1', MAX_SANDBOXES_PER_USER: '4' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_RUNNING_PER_USER: '1', MAX_SANDBOXES_PER_USER: '4' });
   const removed = [];
   const runner = { diskUsage: async () => [], info: async () => null, list: async () => [], remove: async (id, o) => { removed.push({ id, ...o }); } };
   const manager = new SandboxManager({ runner, cfg, log: () => {}, volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id) });

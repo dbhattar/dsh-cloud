@@ -10,7 +10,7 @@ import { createGateway } from '../../gateway/src/server.js';
 
 const REAL_KEY = 'sk-REAL-upstream-key-do-not-leak';
 const cfgOf = (extra = {}) => ({
-  ...loadConfig({ PUBLIC_URL: 'https://localhost/', LLM_ADMIN_SOCKET: '/run/llm-admin/admin.sock', LLM_ADMIN_SECRET: 'admin-secret-01234567890', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789', ...extra }),
+  ...loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', LLM_ADMIN_SOCKET: '/run/llm-admin/admin.sock', LLM_ADMIN_SECRET: 'admin-secret-01234567890', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789', ...extra }),
   startTimeoutSeconds: 5,
 });
 
@@ -18,8 +18,8 @@ test('config: proxy settings; the gateway has no field that could carry the real
   const c = cfgOf({ UPSTREAM_API_KEY: REAL_KEY, OPENROUTER_API_KEY: REAL_KEY, LLM_API_KEY: REAL_KEY });
   assert.equal(c.llmAdminSocket, '/run/llm-admin/admin.sock');
   assert.ok(!JSON.stringify(c).includes(REAL_KEY), 'config never reads provider keys');
-  assert.throws(() => loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789', LLM_ADMIN_SOCKET: '/x.sock' }), /LLM_ADMIN_SECRET/);
-  assert.equal(loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' }).llmAdminSocket, '', 'metering is optional for non-model deployments');
+  assert.throws(() => loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789', LLM_ADMIN_SOCKET: '/x.sock' }), /LLM_ADMIN_SECRET/);
+  assert.equal(loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' }).llmAdminSocket, '', 'metering is optional for non-model deployments');
 });
 
 /** Fake runner with enough state to observe create/remove/start and whether the container is proxy-managed. */

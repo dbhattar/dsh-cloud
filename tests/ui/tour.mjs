@@ -29,7 +29,7 @@ const browser = await b.launch();
 const port = await new Promise((r) => { const sv = net.createServer().listen(0, '127.0.0.1', () => { const p = sv.address().port; sv.close(() => r(p)); }); });
 const base = `http://127.0.0.1:${port}`;
 const store = new Store(':memory:');
-const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '6', MAX_RUNNING_PER_USER: '1', ALLOW_SIGNUP: 'true' });
+const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', MAX_SANDBOXES_PER_USER: '6', MAX_RUNNING_PER_USER: '1', ALLOW_SIGNUP: 'true' });
 const iso = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
 const boxes = new Map([[1, true]]);
 const runner = {

@@ -24,7 +24,7 @@ before(async () => {
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
   store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' });
   const manager = { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: () => Promise.resolve(), status: () => ({ state: 'stopped' }), limits: async () => ({ workspace: { state: 'stopped' }, tokens: null, storage: null, run: null, problem: null, warnings: [] }) };
   server = createGateway({ cfg, store, manager, log: () => {} });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));

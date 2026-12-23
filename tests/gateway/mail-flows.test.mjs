@@ -21,7 +21,7 @@ const opened = [];
 after(() => opened.forEach((s) => { s.closeAllConnections(); s.close(); })); // even when a test failed before its own close
 
 async function gateway(env = mg, { real = true } = {}) {
-  const cfg = loadConfig({ ...base, ...env });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, ...env });
   const store = new Store(':memory:');
   const lines = [];
   const audit = new Audit({ store, log: (l) => lines.push(l) });
@@ -304,7 +304,7 @@ test('opting out: the link in the message is signed; a forged or altered one doe
 
 test('the sandbox manager tells the mail when an agent that was kept running finishes; a plain idle stop and a busy-cap stop do not', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
-  const cfg = loadConfig({ ...base, IDLE_SECONDS: '100', MAX_BUSY_SECONDS: '1000', BUSY_SIGNAL_SECONDS: '60' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', ...base, IDLE_SECONDS: '100', MAX_BUSY_SECONDS: '1000', BUSY_SIGNAL_SECONDS: '60' });
   const state = { users: [], boxes: new Map([[1, true]]) };
   const runner = {
     async list() { return [...state.boxes].map(([userId, running]) => ({ userId, running })); },

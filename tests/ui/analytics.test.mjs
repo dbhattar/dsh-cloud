@@ -22,7 +22,7 @@ const freePort = () => new Promise((r) => { const sv = net.createServer().listen
 async function start(env = {}) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ...env });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ...env });
   const store = new Store(':memory:');
   const manager = { touch() {}, releaseUserHold() {}, ready: async () => null, ensure: async () => ({}), status: () => ({}), limits: async () => null };
   const server = createGateway({ cfg, store, manager, log: () => {} });

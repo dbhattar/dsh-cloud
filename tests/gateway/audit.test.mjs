@@ -14,7 +14,7 @@ function setup(extra = {}) {
   const store = new Store(':memory:');
   const logs = [];
   const audit = new Audit({ store, log: (l) => logs.push(l) });
-  return { store, logs, audit, cfg: { ...loadConfig({ ...base, ...extra }) } };
+  return { store, logs, audit, cfg: { ...loadConfig({ SANDBOX_UI: 'true', ...base, ...extra }) } };
 }
 const events = (store) => store.queryAudit({ limit: 100 }).reverse().map((r) => r.event);
 

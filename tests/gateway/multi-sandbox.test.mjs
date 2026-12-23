@@ -10,7 +10,7 @@ import { SandboxManager } from '../../gateway/src/sandbox.js';
 import { createGateway } from '../../gateway/src/server.js';
 
 const base = { PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://sandbox-runner:8090', RUNNER_SECRET: 'runner-secret-0123456789' };
-const cfgOf = (extra = {}, port = 3080) => ({ ...loadConfig({ ...base, ...extra }), sandboxPort: port });
+const cfgOf = (extra = {}, port = 3080) => ({ ...loadConfig({ SANDBOX_UI: 'true', ...base, ...extra }), sandboxPort: port });
 const X1 = FIRST_EXTRA_SANDBOX_ID + 1;
 const X2 = FIRST_EXTRA_SANDBOX_ID + 2;
 

@@ -62,7 +62,7 @@ async function world({ artex = true, resolver } = {}) {
   const b = store.createUser('bob@example.com', hashPassword('a-long-password-1'));
   const plain = store.createUser('carol@example.com', hashPassword('a-long-password-1'));
   if (artex) { store.setKindAccess('alice@example.com', 'artex', true); store.setKindAccess('bob@example.com', 'artex', true); }
-  const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ENABLED_KINDS: 'dsh,artex' });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ENABLED_KINDS: 'dsh,artex' });
   const runner = { diskUsage: async () => [], list: async () => [], info: async () => null, remove: async () => {} };
   const manager = new SandboxManager({ runner, cfg, log: () => {}, volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id) });
   const looked = [];

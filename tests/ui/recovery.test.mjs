@@ -27,7 +27,7 @@ async function start(mail) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const outbox = mkdtempSync(join(tmpdir(), 'outbox-'));
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ...(mail ? { MAIL_PROVIDER: 'outbox', MAIL_OUTBOX_DIR: outbox, MAIL_FROM: 'Framewrite Workspace <noreply@mg.example.com>' } : {}) });
+  const cfg = loadConfig({ SANDBOX_UI: 'true', PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ...(mail ? { MAIL_PROVIDER: 'outbox', MAIL_OUTBOX_DIR: outbox, MAIL_FROM: 'Framewrite Workspace <noreply@mg.example.com>' } : {}) });
   const store = new Store(':memory:');
   const server = createGateway({ cfg, store, manager, log: () => {} });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));

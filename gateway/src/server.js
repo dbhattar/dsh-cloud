@@ -19,6 +19,7 @@ import { DEFAULT_KIND, KINDS, isKind } from '../../common/kinds.js';
 const COOKIE = 'gw_session';
 /** Where signing in lands when no page was asked for: the all-sandboxes page, not straight into the active sandbox. */
 const SANDBOXES_PAGE = '/gw/sandboxes';
+const SCANS_HOME = '/gw/scans'; // where people land when the sandbox pages are hidden (SANDBOX_UI off)
 /** What a sign-up says for each state of an invite code. */
 const INVITE_MESSAGES = {
   missing: 'Enter your invite code.',
@@ -42,6 +43,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
   const loginEmailLimiter = new RateLimiter(cfg.loginMaxPerEmail ?? 30, 60 * 60 * 1000);
   const feedbackLimiter = new RateLimiter(10, 60 * 60 * 1000);
   const sandboxWriteLimiter = new RateLimiter(Math.max(1, cfg.sandboxWritesPerMinute ?? 30), 60 * 1000); // per account: each create, delete and switch makes the runner do real work
+  const HOME = cfg.sandboxUi ? SANDBOXES_PAGE : SCANS_HOME; // where sign-in and a hidden page lead
   const scanWriteLimiter = new RateLimiter(10, 60 * 1000); // per account: each scan start and cancel makes the backend do real work
   const domainWriteLimiter = new RateLimiter(20, 60 * 1000); // per account: every declare, check and removal
   const domainCheckLimiter = new RateLimiter(10, 10 * 60 * 1000); // per account and domain: each check is a DNS lookup made on the caller's behalf
@@ -208,7 +210,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
     if (['POST', 'PATCH', 'DELETE'].includes(req.method) && !sameOrigin(req)) return send(res, 403, 'Forbidden', { 'content-type': 'text/plain' });
 
     const query = new URL(req.url, 'http://x').searchParams;
-    const loginOptions = { allowSignup: true, inviteRequired: !cfg.allowSignup, canReset: mailer.enabled, canJoinWaitlist: !cfg.allowSignup };
+    const loginOptions = { product: cfg.sandboxUi ? 'workspace' : 'scans', allowSignup: true, inviteRequired: !cfg.allowSignup, canReset: mailer.enabled, canJoinWaitlist: !cfg.allowSignup };
     // Pages whose address holds a secret. Not `no-referrer`: with it a browser sends `Origin: null` on the form post, which the
     // same-origin check rightly refuses. `strict-origin` sends only the origin, never the path and token, and a true Origin.
     const noReferrer = { 'referrer-policy': 'strict-origin' };
@@ -216,7 +218,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
     // Sign-in and sign-up page. /gw/signup?invite=CODE is the link an invite is sent as; ?next=/path is where to go afterwards.
     if ((path === '/gw/login' || path === '/gw/signup') && req.method === 'GET') {
       const next = safeNext(query.get('next'));
-      if (userOf(req)) return send(res, 303, '', { location: next ?? SANDBOXES_PAGE });
+      if (userOf(req)) return send(res, 303, '', { location: next ?? HOME });
       const code = (query.get('invite') ?? '').trim().slice(0, 100);
       let invite = null;
       if (code) {
@@ -272,7 +274,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
       loginLimiter.reset(key);
       audit.record('login.ok', { userId: user.id, ip: clientIp(req) });
       const token = store.createSession(user.id, cfg.sessionTtlSeconds);
-      return send(res, 303, '', { location: next ?? SANDBOXES_PAGE, 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
+      return send(res, 303, '', { location: next ?? HOME, 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
     }
     if (path === '/gw/signup' && req.method === 'POST') {
       const ip = clientIp(req);
@@ -316,7 +318,7 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
       store.removeFromWaitlist(email);
       audit.record('signup.ok', { userId: id, ip, viaInvite: !cfg.allowSignup });
       const token = store.createSession(id, cfg.sessionTtlSeconds);
-      return send(res, 303, '', { location: next ?? SANDBOXES_PAGE, 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
+      return send(res, 303, '', { location: next ?? HOME, 'set-cookie': sessionCookie(token, cfg.sessionTtlSeconds) });
     }
     if (path === '/gw/logout' && req.method === 'POST') {
       const t = parseCookies(req.headers.cookie)[COOKIE];
@@ -424,19 +426,22 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
     if (path === '/gw/sandboxes' && req.method === 'GET') {
       const gridUser = userOf(req);
       if (!gridUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/sandboxes')}` });
+      if (!cfg.sandboxUi) return send(res, 303, '', { location: HOME });
       return send(res, 200, sandboxesPage({ email: gridUser.email, workspaceName: cfg.workspaceName }), { 'cache-control': 'no-store' });
     }
     if (path === '/gw/domains' && req.method === 'GET') {
       const domUser = userOf(req);
       if (!domUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/domains')}` });
-      if (!kindsFor(domUser).includes('artex')) return send(res, 303, '', { location: SANDBOXES_PAGE });
-      return send(res, 200, domainsPage({ email: domUser.email }), { 'cache-control': 'no-store' });
+      const domEnabled = kindsFor(domUser).includes('artex');
+      if (!domEnabled && cfg.sandboxUi) return send(res, 303, '', { location: SANDBOXES_PAGE });
+      return send(res, 200, domainsPage({ email: domUser.email, enabled: domEnabled, sandboxUi: cfg.sandboxUi }), { 'cache-control': 'no-store' });
     }
     if (path === '/gw/scans' && req.method === 'GET') {
       const scanUser = userOf(req);
       if (!scanUser) return send(res, 303, '', { location: `/gw/login?next=${encodeURIComponent('/gw/scans')}` });
-      if (!scans || !kindsFor(scanUser).includes('artex')) return send(res, 303, '', { location: SANDBOXES_PAGE });
-      return send(res, 200, scansPage({ email: scanUser.email }), { 'cache-control': 'no-store' });
+      const scanEnabled = Boolean(scans) && kindsFor(scanUser).includes('artex');
+      if (!scanEnabled && cfg.sandboxUi) return send(res, 303, '', { location: SANDBOXES_PAGE });
+      return send(res, 200, scansPage({ email: scanUser.email, enabled: scanEnabled, sandboxUi: cfg.sandboxUi }), { 'cache-control': 'no-store' });
     }
     if (path === '/gw/feedback') {
       const fbUser = userOf(req);
@@ -738,6 +743,8 @@ export function createGateway({ cfg, store, manager, scans, domainResolver, kind
         }
         return json(res, 401, { error: 'unauthenticated' });
       }
+      // The workspace page is hidden (SANDBOX_UI off): a page navigation goes home before anything about the sandbox is touched.
+      if (!cfg.sandboxUi && req.method === 'GET' && req.headers['sec-fetch-dest'] === 'document') return send(res, 303, '', { location: HOME });
       const sid = activeOf(user);
       manager.touch(sid);
       // Top-level browser navigations get the account shell; the harness itself loads in its iframe.
