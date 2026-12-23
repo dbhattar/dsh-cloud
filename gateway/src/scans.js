@@ -7,12 +7,13 @@
 //   begin({ scanId, userId, host, profile, task })  create the instance and the task; resolves when the scan is running (throws if it cannot)
 //   poll(scanId)                                    -> 'running' | 'finished' | 'failed' | 'unknown' ('unknown': no such instance any more)
 //   collect(scanId)                                 -> { counts: { critical, high, medium, low }, findings: [...] } (findings are untrusted: scan-findings.js reduces them before anything is stored)
-//   stop(scanId)                                    ask the scan to stop (time limit, cancel); best effort
+//   usage(scanId)                                   optional: -> { used, budget, exhausted } of the scan's model budget; when exhausted the scan is ended (reason `budget`), because ARTEX keeps running after the proxy refuses it
+//   stop(scanId)                                    ask the scan to stop (time limit, budget, cancel); best effort
 //   remove(scanId)                                  remove the instance and its data; must be safe to call twice
 //   sweep(isActive)                                 optional: remove every instance whose scan is not active (isActive(scanId) says which are); returns how many
 //
 // States: queued -> starting -> running -> collecting -> done | stopped | failed. A scan that is stopped or fails still goes through collecting, so
-// partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, start_failed, backend_failed, collect_failed, lost.
+// partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, budget, start_failed, backend_failed, collect_failed, lost.
 import { SCAN_ACTIVE, ScanError } from './db.js';
 import { sanitiseFindings } from './scan-findings.js';
 import { focusSentence, optionSentences, parseChoices } from './scan-options.js';
@@ -81,7 +82,12 @@ export class ScanManager {
     this.refused = new Map(); // `${userId}:${reason}` -> when it was last written to the audit trail
     this.ticking = false;
     this.timer = null;
+    this.budget = new Map(); // scan id -> fraction of its model budget used (0 to 1), as of the last tick; only for scans that are running
+    this.onFinished = null; // (scan) => void, called once when a scan ends (the gateway sends the email from it)
   }
+
+  /** How much of its model budget a running scan has used, 0 to 1, or null when that is not known. */
+  budgetUsed(scanId) { return this.budget.get(scanId) ?? null; }
 
   /** The seconds a scan may run when the person does not choose: the cap, at most half an hour. */
   get defaultSeconds() { return Math.min(this.limits.maxSeconds, 1800); }
@@ -188,11 +194,26 @@ export class ScanManager {
       }
       return;
     }
+    if (await this.#budgetSpent(scan)) return;
     let state;
     try { state = await this.backend.poll(scan.id); } catch (e) { this.log(`scan ${scan.id} poll failed: ${e.message}`); return; } // try again next tick
     if (state === 'finished') this.store.moveScan(scan.id, ['running'], 'collecting');
     else if (state === 'failed') this.store.moveScan(scan.id, ['running'], 'collecting', { reason: 'backend_failed' });
     else if (state === 'unknown') await this.#lose(scan);
+  }
+
+  /** Reads the scan's model use; when its budget is spent, ends the scan (partial findings are kept). True when it did. Errors and a backend without `usage` change nothing. */
+  async #budgetSpent(scan) {
+    if (typeof this.backend.usage !== 'function') return false;
+    let u;
+    try { u = await this.backend.usage(scan.id); } catch (e) { this.log(`scan ${scan.id} usage failed: ${e.message}`); return false; }
+    if (!u || !Number.isFinite(u.used) || !Number.isFinite(u.budget)) return false;
+    this.budget.set(scan.id, u.budget > 0 ? Math.min(1, Math.max(0, u.used / u.budget)) : 0);
+    if (u.exhausted !== true) return false;
+    if (this.store.moveScan(scan.id, ['running'], 'collecting', { reason: 'budget' })) {
+      try { await this.backend.stop(scan.id); } catch (e) { this.log(`scan ${scan.id} stop failed: ${e.message}`); }
+    }
+    return true;
   }
 
   async #lose(scan) {
@@ -217,13 +238,18 @@ export class ScanManager {
       try { this.store.saveFindings(scan.id, findings); } catch (e) { this.log(`scan ${scan.id} could not store its findings: ${e.message}`); reason ??= 'collect_failed'; }
     }
     try { await this.backend.remove(scan.id); } catch (e) { this.log(`scan ${scan.id} remove failed: ${e.message}`); }
-    const status = reason === null || reason === undefined ? 'done' : ['cancelled', 'time_limit'].includes(reason) ? 'stopped' : 'failed';
+    const status = reason === null || reason === undefined ? 'done' : ['cancelled', 'time_limit', 'budget'].includes(reason) ? 'stopped' : 'failed';
     this.#end(scan.id, ['collecting'], status, { reason: reason ?? null, counts });
   }
 
   #end(id, from, status, patch) {
     const done = this.store.moveScan(id, from, status, { ...patch, finishedAt: this.now() });
-    if (done) this.audit.record('scan.finished', { userId: done.userId, scanId: id, status, reason: done.reason });
+    this.budget.delete(id);
+    if (done) {
+      this.audit.record('scan.finished', { userId: done.userId, scanId: id, status, reason: done.reason });
+      // The one place a scan ends, and a scan leaves its active states once: so this runs once per scan. A failure here never touches the scan.
+      try { this.onFinished?.(done); } catch (e) { this.log(`scan ${id} onFinished failed: ${e.message}`); }
+    }
   }
 
   #startQueued() {

@@ -40,12 +40,12 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const store = new Store(':memory:');
-  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ENABLED_KINDS: 'dsh,artex' });
+  const cfg = loadConfig({ PUBLIC_URL: `${base}/`, RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'runner-secret-0123456789', ENABLED_KINDS: 'dsh,artex', MAIL_PROVIDER: 'mailgun', MAILGUN_API_KEY: 'key-abc', MAILGUN_DOMAIN: 'mg.example.com', MAIL_FROM: 'Framewrite <noreply@mg.example.com>' }); // mail on, so the form offers the email
   const runner = { diskUsage: async () => [], info: async () => null, list: async () => [], remove: async () => {} };
   const manager = new SandboxManager({ runner, cfg, log: () => {}, volumeKeyOf: (id) => store.volumeKeyOfSandbox(id), ownerOf: (id) => store.ownerOfSandbox(id), sandboxIdsOf: (u) => store.sandboxesOf(u).map((s) => s.id) });
   const audit = new Audit({ store, log: () => {} });
   const state = new Map();
-  const backend = { begin: async (j) => { state.set(j.scanId, 'running'); }, poll: async (id) => state.get(id) ?? 'unknown', collect: async () => ({ counts: { critical: 1, high: 2, medium: 1, low: 1 }, findings: SEEDED }), stop: async () => {}, remove: async (id) => { state.delete(id); } };
+  const backend = { begin: async (j) => { state.set(j.scanId, 'running'); }, poll: async (id) => state.get(id) ?? 'unknown', usage: async () => ({ used: 1_500_000, budget: 3_000_000, exhausted: false }), collect: async () => ({ counts: { critical: 1, high: 2, medium: 1, low: 1 }, findings: SEEDED }), stop: async () => {}, remove: async (id) => { state.delete(id); } };
   const scans = new ScanManager({ store, backend, audit, log: () => {}, limits: { perDay: 5, maxSeconds: 3600, pool: 2, queueMax: 10 } });
   const server = createGateway({ cfg, store, manager, scans, audit, log: () => {} });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
@@ -99,18 +99,23 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await page.getByRole('radio', { name: /Quick/ }).check();
     await page.getByLabel('Start from').fill('/app\n/api/v1');
     await page.getByText('2 of 4 areas').waitFor();
+    assert.equal(await page.getByRole('checkbox', { name: /Email me when it finishes/ }).isChecked(), true, 'the email is on by default');
     await shot('new-scan-filled');
     await page.getByRole('button', { name: 'Start scan' }).click();
     await page.waitForURL(/\/gw\/scans\/\d+$/);
     const first = store.scansOf(uid)[0];
     assert.equal(first.timeoutSeconds, 600);
     assert.equal(first.profile, 'recon_surface');
+    assert.equal(first.notify, true, 'the email was asked for');
     assert.deepEqual(first.options, { preset: 'quick', focus: ['injection', 'headers_tls'], startPaths: ['/app', '/api/v1'], skipPaths: ['/logout', '/admin'] });
     await page.getByRole('heading', { name: 'app.example.org' }).waitFor();
     await status('queued').waitFor();
     await tickOn();
     await status('running').waitFor({ timeout: 9000 }); // the page refreshes every 5 s while a scan is active
     await page.getByRole('progressbar', { name: 'Time used' }).waitFor();
+    await tickOn(); // the manager reads the model use of a running scan on each pass
+    await page.getByRole('progressbar', { name: 'Work used' }).waitFor({ timeout: 9000 });
+    assert.equal(await page.getByRole('progressbar', { name: 'Work used' }).getAttribute('aria-valuenow'), '50');
     assert.equal(await page.getByRole('listitem').filter({ hasText: 'Running' }).first().getAttribute('aria-current'), 'step', 'the timeline marks the current step');
     await shot('scan-running');
 
@@ -143,9 +148,11 @@ test('scan pages: list, own page per scan, results with filters and a panel, ano
     await page.goto(`${base}/gw/scans`);
     await page.getByRole('link', { name: 'New scan' }).click();
     await page.waitForURL(`${base}/gw/scans/new`);
+    await page.getByRole('checkbox', { name: /Email me when it finishes/ }).uncheck();
     await page.getByRole('button', { name: 'Start scan' }).click();
     await page.waitForURL(/\/gw\/scans\/\d+$/);
     const second = store.scansOf(uid)[0];
+    assert.equal(second.notify, false, 'unticked: no email');
     await tickOn();
     state.set(second.id, 'finished');
     await tickOn();

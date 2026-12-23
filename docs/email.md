@@ -10,6 +10,7 @@ Written 2026-11-28. What was checked is marked; what was not is said. Plan: [pla
 | **"Your password was changed"** | After a reset | `passwordChanged` |
 | **Invite by email** | An admin types an address in the Invites page, or `scripts/invite.sh create --email ADDRESS` | `admin-records.js`, `cli.js` |
 | **Waitlist confirmation**, then **the invitation** | A visitor with no invite joins on `/gw/waitlist` ("No invite? Join the waitlist" on the sign-in page); an admin invites them from the Waitlist page | `server.js`, `admin-records.js` `waitlist`, `AdminWaitlist.tsx` |
+| **"Your Framewrite scan of DOMAIN finished"** | A scan started with the email option ends (done, stopped or failed); once per scan, never after an opt-out, counts and a link only | `scans.js` `onFinished`, `scanFinished` |
 | **"Your workspace finished working"** | An agent that was kept running after the user left (the P5-1 busy signal) goes quiet and the sandbox is stopped | `sandbox.js` `onAgentFinished`, `taskFinished` |
 
 Mail is **off until you set `MAIL_PROVIDER`**. With the default (`log`) nothing is sent, the sign-in page has no "Forgot your password?" link, `/gw/forgot` says reset by email is not set up, the Invites page has no email box, and no notice goes out.

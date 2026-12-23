@@ -52,6 +52,10 @@ export class LlmProxyClient {
     if (!token) throw new Error('llm-proxy returned no token');
     return token;
   }
+  /** How many tokens one scan instance has used against its job budget: { used, budget, exhausted }. A budget of 0 means unlimited. */
+  scanUsage(sandboxId) {
+    return this.#call('GET', `/admin/scans/${sandboxId}`);
+  }
   /** Cut off model access for every sandbox of the user (suspension). */
   revoke(userId) {
     return this.#call('DELETE', `/admin/tokens/${userId}`);

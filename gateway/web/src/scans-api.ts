@@ -3,11 +3,12 @@ import type { Finding, Status } from './findings-view.ts';
 
 export interface Counts { critical: number; high: number; medium: number; low: number }
 export interface ScanOptions { preset?: string; focus?: string[]; startPaths?: string[]; skipPaths?: string[] }
-export interface ScanItem { options: ScanOptions | null; notify: boolean; id: number; domain: string; profile: string; profileLabel: string; status: Status; reason: string | null; timeoutSeconds: number; counts: Counts | null; createdAt: number; startedAt: number | null; finishedAt: number | null }
+export interface ScanItem { options: ScanOptions | null; notify: boolean; budgetUsed: number | null; id: number; domain: string; profile: string; profileLabel: string; status: Status; reason: string | null; timeoutSeconds: number; counts: Counts | null; createdAt: number; startedAt: number | null; finishedAt: number | null }
 export interface ScanView {
   profiles: { id: string; label: string; description: string }[];
   minSeconds: number; maxSeconds: number; defaultSeconds: number; perDay: number;
   left: number;
+  canNotify: boolean;
   presets: { id: string; label: string; description: string; seconds: number; default: boolean }[];
   focusAreas: { id: string; label: string; description: string; available: boolean }[];
   maxStartPaths: number; maxSkipPaths: number;
@@ -20,7 +21,7 @@ export interface FindingsView { findings: Finding[]; summary: Record<string, num
 export const ACTIVE: readonly Status[] = ['queued', 'starting', 'running', 'collecting'];
 export const isActive = (s: Status) => ACTIVE.includes(s);
 export const STATUS_LABEL: Record<Status, string> = { queued: 'Waiting for a place', starting: 'Starting', running: 'Running', collecting: 'Collecting results', done: 'Finished', stopped: 'Stopped', failed: 'Failed' };
-export const REASON_LABEL: Record<string, string> = { cancelled: 'You cancelled it.', time_limit: 'It reached its time limit.', start_failed: 'It could not be started. Try again later.', backend_failed: 'The scanner stopped unexpectedly.', collect_failed: 'The results could not be read.', lost: 'The scan was interrupted.' };
+export const REASON_LABEL: Record<string, string> = { cancelled: 'You cancelled it.', time_limit: 'It reached its time limit.', start_failed: 'It could not be started. Try again later.', backend_failed: 'The scanner stopped unexpectedly.', budget: 'It used all the work it was allowed.', collect_failed: 'The results could not be read.', lost: 'The scan was interrupted.' };
 
 export const when = (t: number) => new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(t));
 export const day = (t: number) => new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(t));
@@ -43,5 +44,5 @@ export async function api<T>(method: string, url: string, back: string, body?: u
 /** The request that repeats a scan with the same choices (a scan from before choices existed repeats by its type and time). */
 export function repeatBody(domainId: number, s: ScanItem): Record<string, unknown> {
   const o = s.options;
-  return o?.preset ? { domainId, preset: o.preset, timeoutSeconds: s.timeoutSeconds, ...(o.focus ? { focus: o.focus } : {}), ...(o.startPaths ? { startPaths: o.startPaths } : {}), ...(o.skipPaths ? { skipPaths: o.skipPaths } : {}) } : { domainId, profile: s.profile, timeoutSeconds: s.timeoutSeconds };
+  return o?.preset ? { domainId, preset: o.preset, timeoutSeconds: s.timeoutSeconds, ...(s.notify ? { notify: true } : {}), ...(o.focus ? { focus: o.focus } : {}), ...(o.startPaths ? { startPaths: o.startPaths } : {}), ...(o.skipPaths ? { skipPaths: o.skipPaths } : {}) } : { domainId, profile: s.profile, timeoutSeconds: s.timeoutSeconds, ...(s.notify ? { notify: true } : {}) };
 }

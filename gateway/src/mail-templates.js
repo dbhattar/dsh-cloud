@@ -34,6 +34,20 @@ export function taskFinishedEmail({ openUrl, stopUrl }) {
   };
 }
 
+const SCAN_ENDING = { done: 'finished', stopped: 'stopped before it was done', failed: 'did not complete' };
+
+/**
+ * The note that a scan is over. It carries the host (the person's own verified domain), the counts and a link, and nothing the scan found: finding text
+ * is written by the scanned site and a model, and an email is not the place for it.
+ */
+export function scanFinishedEmail({ domain, status, counts, url, stopUrl }) {
+  const found = counts ? `Found: ${counts.critical} critical, ${counts.high} high, ${counts.medium} medium, ${counts.low} low.` : 'No results were recorded.';
+  return {
+    subject: `Your Framewrite scan of ${domain} ${SCAN_ENDING[status] ?? 'ended'}`,
+    text: `Your security scan of ${domain} ${SCAN_ENDING[status] ?? 'ended'}.\n\n${found}\n\nRead the results: ${url}\n\nYou asked to be told when this scan ended. To stop these emails: ${stopUrl}${SIGN_OFF}\n`,
+  };
+}
+
 export function waitlistConfirmEmail({ link }) {
   return {
     subject: 'Confirm your place on the Framewrite Workspace waitlist',

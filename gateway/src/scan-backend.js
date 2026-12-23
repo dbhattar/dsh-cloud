@@ -144,6 +144,12 @@ export class ArtexScanBackend {
     if (r.status !== 200 && r.status !== 201) throw new Error(`ARTEX refused the task (${r.status})`);
   }
 
+  /** What this scan's model use is against its job budget: { used, budget, exhausted } (the llm-proxy counts it). */
+  usage(scanId) {
+    if (!this.llm) throw new Error('the llm-proxy is not configured');
+    return this.llm.scanUsage(scanSandboxId(scanId));
+  }
+
   async poll(scanId) {
     const id = scanSandboxId(scanId);
     const info = await this.runner.info(id);

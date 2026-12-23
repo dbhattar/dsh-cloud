@@ -28,6 +28,7 @@ Served only on a unix socket (`ADMIN_SOCKET`, default `/run/llm-admin/admin.sock
 | `POST /admin/tokens` `{userId, sandboxId?}` | issue or rotate one sandbox's token (`sandboxId` absent or equal to `userId`: the user's first sandbox); the plaintext is returned once |
 | `DELETE /admin/tokens/:userId` | revoke every sandbox of the user (model access stops immediately; suspension) |
 | `DELETE /admin/tokens/:userId/:sandboxId` | revoke one sandbox of the user; the others keep working |
+| `GET /admin/scans/:sandboxId` | `{used, budget, exhausted}` for one scan job against `SCAN_JOB_TOKEN_BUDGET` (`exhausted` false when the budget is 0); the gateway polls it to end a scan whose work is spent |
 | `GET /admin/usage/:userId`, `GET /admin/usage` | usage, limits and reset times |
 | `GET /admin/activity` | `{ users: [{ userId, inflight, lastAt }] }`: users with a model request in flight or one that ended in the last 15 minutes (in memory; the gateway uses it to keep busy sandboxes running) |
 | `GET /admin/policy`, `PUT /admin/policy/:key` `{value, confirm?}`, `DELETE /admin/policy/:key` | the settings an admin may change (`src/policy.js`): quotas, the shared budget, rate limits, the output cap. The environment value is the default; an override is stored in the proxy's database, applied at once and kept across restarts; `0` (off or unlimited) needs `confirm: true`. `DELETE` restores the default |

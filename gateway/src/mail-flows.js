@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { RateLimiter } from './auth.js';
-import { inviteEmail, passwordChangedEmail, resetEmail, taskFinishedEmail, testEmail, waitlistConfirmEmail } from './mail-templates.js';
+import { inviteEmail, passwordChangedEmail, resetEmail, scanFinishedEmail, taskFinishedEmail, testEmail, waitlistConfirmEmail } from './mail-templates.js';
 
 /**
  * What the gateway mails and when (docs/email.md). Each function decides whether to send and what to say; the mailer in mail.js
@@ -62,6 +62,17 @@ export function createMailFlows({ cfg, store, mailer, audit, now = Date.now }) {
       if (noticeLimiter.blocked(key)) return { queued: false, reason: 'too_soon' };
       noticeLimiter.fail(key);
       return mailer.send({ kind: 'task_finished', to: user.email, userId, ...taskFinishedEmail({ openUrl: base(''), stopUrl: stopLink(userId) }) });
+    },
+
+    /**
+     * A scan has ended and its owner asked to be told. Called once per scan by the scan manager. Sends only for a scan with `notify` set, to an account that
+     * has not opted out of notices and is not suspended, and only when mail really leaves the gateway.
+     */
+    scanFinished(scan) {
+      if (!scan?.notify || !mailer.enabled) return { queued: false, reason: 'off' };
+      const user = store.userById(scan.userId);
+      if (!user || user.suspended_at || !store.mailNotices(scan.userId)) return { queued: false, reason: 'opted_out' };
+      return mailer.send({ kind: 'scan_finished', to: user.email, userId: user.id, ...scanFinishedEmail({ domain: scan.domain, status: scan.status, counts: scan.counts, url: base(`gw/scans/${scan.id}`), stopUrl: stopLink(user.id) }) });
     },
 
     /** For the command line: one message to an address, to see that the provider settings work. */

@@ -48,6 +48,7 @@ if (cfg.scansEnabled) {
 
 const server = createGateway({ cfg, store, manager, scans, log, audit });
 manager.onAgentFinished = (userId) => server.mail.taskFinished(userId);
+if (scans) scans.onFinished = (scan) => server.mail.scanFinished(scan);
 const where = listenGateway(server, cfg, () => {
   log(`gateway listening on ${where}, public ${cfg.publicUrl}, signup=${cfg.allowSignup}, mail=${cfg.mail.provider}`);
 });

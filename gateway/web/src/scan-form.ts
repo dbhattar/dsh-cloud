@@ -17,7 +17,7 @@ export function pathProblem(paths: readonly string[], max: number): string | nul
   return bad === undefined ? null : `"${bad.length > 40 ? `${bad.slice(0, 40)}…` : bad}" is not a plain path. Start with / and leave out the host, spaces and ? or #.`;
 }
 
-export interface Choices { preset: string; focus: readonly string[]; allFocus: number; startPaths: readonly string[]; skipPaths: readonly string[]; minutes: number | null; presetMinutes: number }
+export interface Choices { preset: string; focus: readonly string[]; allFocus: number; startPaths: readonly string[]; skipPaths: readonly string[]; minutes: number | null; presetMinutes: number; notify: boolean }
 
 /** The body for POST /gw/api/scans. `focus` is left out when every available area is chosen (the gateway then uses the preset's own coverage). */
 export function requestBody(domainId: number, c: Choices): Record<string, unknown> {
@@ -27,6 +27,7 @@ export function requestBody(domainId: number, c: Choices): Record<string, unknow
     ...(c.focus.length > 0 && c.focus.length < c.allFocus ? { focus: c.focus } : {}),
     ...(c.startPaths.length > 0 ? { startPaths: c.startPaths } : {}),
     ...(c.skipPaths.length > 0 ? { skipPaths: c.skipPaths } : {}),
+    ...(c.notify ? { notify: true } : {}),
     ...(c.minutes !== null && c.minutes !== c.presetMinutes ? { timeoutSeconds: c.minutes * 60 } : {}),
   };
 }

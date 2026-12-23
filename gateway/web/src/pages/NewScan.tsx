@@ -15,6 +15,7 @@ export function NewScan({ email, isAdmin, enabled = true, sandboxUi = false }: {
   const [startText, setStartText] = useState('');
   const [skipText, setSkipText] = useState('');
   const [minutes, setMinutes] = useState<number | null>(null);
+  const [notify, setNotify] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -49,7 +50,7 @@ export function NewScan({ email, isAdmin, enabled = true, sandboxUi = false }: {
   const running = view?.scans.find((x) => isActive(x.status)) ?? null; // one scan at a time
   const ready = view !== null && running === null && domainId !== '' && chosenPreset !== undefined && !startProblem && !skipProblem && !noFocus && !badMinutes && view.left > 0;
 
-  const choices = chosenPreset && focus && minutes !== null ? { preset, focus, allFocus: available.length, startPaths, skipPaths, minutes, presetMinutes: Math.round(chosenPreset.seconds / 60) } : null;
+  const choices = chosenPreset && focus && minutes !== null ? { preset, focus, allFocus: available.length, startPaths, skipPaths, minutes, presetMinutes: Math.round(chosenPreset.seconds / 60), notify: view?.canNotify === true && notify } : null;
   const start = async () => {
     if (choices === null || typeof domainId !== 'number' || !ready || busy) return;
     setBusy(true); setError(null);
@@ -135,6 +136,16 @@ export function NewScan({ email, isAdmin, enabled = true, sandboxUi = false }: {
               </div>
               <p id="scope-help" className={styles.note}>The scanner is asked to start from these paths and to avoid the others. It is not a hard block: only the domain itself is enforced.</p>
             </fieldset>
+
+            {view.canNotify && (
+              <section className={styles.card} aria-labelledby="s-notify">
+                <h2 id="s-notify" className={styles.h2}>5. Tell me</h2>
+                <label className={styles.area}>
+                  <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+                  <span><strong>Email me when it finishes</strong><span className={styles.fine}>One short message with the counts and a link. It never contains the findings themselves.</span></span>
+                </label>
+              </section>
+            )}
           </div>
 
           <aside className={styles.rail} aria-label="Summary">
