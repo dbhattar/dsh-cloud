@@ -18,7 +18,7 @@ import { loadConfig } from '../../gateway/src/config.js';
 import { Store } from '../../gateway/src/db.js';
 import { LlmProxyClient } from '../../gateway/src/llm.js';
 import { ArtexScanBackend, mapTaskState } from '../../gateway/src/scan-backend.js';
-import { ScanManager } from '../../gateway/src/scans.js';
+import { ScanManager, buildTask } from '../../gateway/src/scans.js';
 import { scanSandboxId } from '../../common/scan-ids.js';
 
 const sh = promisify(execFile);
@@ -33,8 +33,9 @@ const log = (m) => console.log(`[${String(Math.round((Date.now() - t0) / 1000)).
 const [mode, ...rest] = process.argv.slice(2);
 const opt = (k, d) => { const i = rest.indexOf(k); return i >= 0 ? Number(rest[i + 1]) : d; };
 const strOpt = (k, d) => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : d; };
+const withCreds = rest.includes('--with-creds'); // add the demo target's sign-in to the task creation request (target-auth.js; made-up values)
 const preset = strOpt('--preset', null); // quick, standard or deep: the depth the budget follows (P2c); without it the older request shape (Standard budget)
-if (!['full', 'cancel'].includes(mode)) { console.error('usage: live.mjs full|cancel [--preset quick|standard|deep] [--minutes N]'); process.exit(2); }
+if (!['full', 'cancel', 'probe'].includes(mode)) { console.error('usage: live.mjs full|cancel|probe [--preset quick|standard|deep] [--minutes N] [--with-creds]'); process.exit(2); }
 if (!MODEL) { console.error('SCAN_MODEL is required (the model the proxy allows)'); process.exit(2); }
 
 const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'spk-live-runner-secret-0123456789' });
@@ -94,6 +95,11 @@ const audit = new Audit({ store, log: () => {} });
 const backend = new ArtexScanBackend({ runner, llm, cfg, ownerOf: (id) => store.scanById(id)?.userId, log: (m) => log(`backend: ${m}`), address: (id) => ({ host: '127.0.0.1', port: ports.get(id) }), readyTimeoutMs: 240_000 });
 const realPoll = backend.poll.bind(backend);
 backend.poll = async (id) => { const r = await realPoll(id); log(`backend.poll -> ${r}`); return r; };
+if (withCreds) {
+  const realBegin = backend.begin.bind(backend);
+  backend.begin = (job) => realBegin({ ...job, task: { ...job.task, credentials: [{ domain: 'demo.spk-live.test', username: 'spike-user', password: 'spike-pass-not-real' }] } });
+  log('credentials will be sent with the task');
+}
 const scans = new ScanManager({ store, backend, audit, log: (m) => log(`manager: ${m}`), limits: { perDay: 10, maxSeconds: 3600, pool: 2, queueMax: 10 } });
 
 // What ARTEX itself says about the task, read the way the backend reads it (the account's password is derived from the runner secret).
@@ -106,6 +112,44 @@ async function rawTask(scanId) {
   const r = await fetch(`${base}/api/tasks`, { headers: { authorization: `Bearer ${token}`, host: cfg.publicHost } });
   const list = await r.json();
   return Array.isArray(list) ? list[0] : list?.tasks?.[0];
+}
+
+// `probe` mode (credential spike): once the task exists, ask ARTEX's task-credentials API what it accepts, with made-up values, then cancel.
+async function artexApi(scanId, method, path, body) {
+  const id = scanSandboxId(scanId);
+  const base = `http://127.0.0.1:${ports.get(id)}`;
+  const password = createHmac('sha256', cfg.runnerSecret).update(`artex-scan-account|${id}`).digest('hex');
+  const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', host: cfg.publicHost }, body: JSON.stringify({ username: 'ARTEX', password }) });
+  const { token } = await login.json();
+  const r = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${token}`, host: cfg.publicHost, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const text = await r.text();
+  return { status: r.status, text: text.slice(0, 1500) };
+}
+const FAKE = { user: 'spike-user', pass: 'spike-pass-not-real' };
+async function probe(scanId) {
+  const t = await rawTask(scanId);
+  log(`probe: task id ${t?.id}, keys ${Object.keys(t ?? {}).join(',')}`);
+  const p = `/api/tasks/${t.id}/credentials`;
+  const say = (what, r) => log(`probe ${what}: ${r.status} ${r.text.replace(/\s+/g, ' ')}`);
+  say('GET list', await artexApi(scanId, 'GET', p));
+  say('POST {}', await artexApi(scanId, 'POST', p, {}));
+  // The API needs a domain and a username. Send every plausible field once, each with its own made-up value, and read back which ones were kept
+  // and how (a secret may be masked). Fields the API does not know are ignored by a lenient decoder, so a missing one in the answer means it is not a field.
+  const all = { domain: 'demo.spk-live.test', username: FAKE.user, password: 'F-password', secret: 'F-secret', value: 'F-value', label: 'F-label', name: 'F-name', role: 'F-role', login_url: 'F-loginurl', notes: 'F-notes', type: 'F-type', kind: 'F-kind', token: 'F-token', cookie: 'F-cookie', header: 'F-header' };
+  say('POST all fields', await artexApi(scanId, 'POST', p, all));
+  say('POST domain+username only', await artexApi(scanId, 'POST', p, { domain: 'demo.spk-live.test', username: 'only-user' }));
+  say('POST a URL as domain', await artexApi(scanId, 'POST', p, { domain: 'https://demo.spk-live.test/x', username: 'url-user', password: 'p' }));
+  say('POST another host', await artexApi(scanId, 'POST', p, { domain: 'other.example.net', username: 'other-user', password: 'p' }));
+  // Can the credentials go in the task's creation request (the API has a credential list type in its create body)? Then the agent has them from its first turn.
+  const created = await artexApi(scanId, 'POST', '/api/tasks', { ...buildTask('demo.spk-live.test', 'web_api', 300), name: 'probe task with credentials', credentials: [{ domain: 'demo.spk-live.test', username: 'created-user', password: 'F-created' }] });
+  say('POST /api/tasks with credentials', created);
+  try {
+    const id2 = JSON.parse(created.text).id;
+    if (id2) { say('GET its credentials', await artexApi(scanId, 'GET', `/api/tasks/${id2}/credentials`)); await artexApi(scanId, 'POST', `/api/tasks/${id2}/control`, { action: 'pause' }); await artexApi(scanId, 'DELETE', `/api/tasks/${id2}`); }
+  } catch { /* the answer was not JSON */ }
+  const after = await artexApi(scanId, 'GET', p);
+  say('GET list after', after);
+  try { for (const c of JSON.parse(after.text.length < 600 ? after.text : '[]')) await artexApi(scanId, 'DELETE', `${p}/${c.id}`); } catch { /* cleaned up with the instance anyway */ }
 }
 
 const dom = store.declareDomain(uid, 'demo.spk-live.test');
@@ -135,6 +179,12 @@ for (;;) {
   }
   if (s.status === 'running') {
     try { const u = await llm.scanUsage(scanSandboxId(scan.id)); log(`proxy job budget: used ${u.used} of ${u.budget} (exhausted: ${u.exhausted})`); } catch { /* not important */ }
+  }
+  if (mode === 'probe' && !cancelled && s.status === 'running' && ports.has(scanSandboxId(scan.id))) {
+    try { await probe(scan.id); } catch (e) { log(`probe failed: ${e.message}`); }
+    log('cancelling');
+    await scans.cancel({ id: uid }, scan.id);
+    cancelled = true;
   }
   if (mode === 'cancel' && !cancelled && s.status === 'running' && Date.now() - t0 > 150_000) {
     log('cancelling');
