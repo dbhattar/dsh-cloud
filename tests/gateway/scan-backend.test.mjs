@@ -11,7 +11,7 @@ const SETUP = '0123456789abcdef0123456789abcdef';
 const JWT = 'aaa.bbb.ccc';
 
 async function world({ readyAfter = 0, task = undefined } = {}) {
-  const panel = { calls: [], password: null, statusHits: 0, tasks: task === undefined ? [] : [task], refuseInit: false, unauthorizedOnce: false, findings: [], findingsStatus: 200 };
+  const panel = { calls: [], password: null, statusHits: 0, tasks: task === undefined ? [] : [task], refuseInit: false, unauthorizedOnce: false, findings: [], findingsStatus: 200, report: '# Report\n\nWhat was tried.', reportStatus: 200, outcome: { tool_calls: 29, wall_seconds: 187, input_tokens: 5 }, outcomeStatus: 200 };
   const srv = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => (body += d));
@@ -26,6 +26,8 @@ async function world({ readyAfter = 0, task = undefined } = {}) {
       if (req.method === 'POST' && req.url === '/api/tasks') { panel.tasks.push({ id: '1', status: 'running', ...j }); return send(201, { id: '1' }); }
       if (req.method === 'GET' && req.url === '/api/tasks') return send(200, panel.tasks);
       if (req.method === 'GET' && req.url.startsWith('/api/exploration/findings')) { panel.findingsUrl = req.url; return send(panel.findingsStatus, panel.findings); }
+      if (req.method === 'GET' && req.url.startsWith('/api/report')) { panel.reportUrl = req.url; if (panel.reportStatus === 'drop') return req.socket.destroy(); return panel.reportStatus === 200 ? res.writeHead(200, { 'content-type': 'text/markdown' }).end(panel.report) : send(panel.reportStatus, {}); }
+      if (req.method === 'GET' && /^\/api\/tasks\/[^/]+\/outcome$/.test(req.url)) return panel.outcomeStatus === 200 ? send(200, panel.outcome) : send(panel.outcomeStatus, {});
       if (req.method === 'POST' && /^\/api\/tasks\/[^/]+\/control$/.test(req.url)) return send(200, { ok: true });
       send(404, {});
     });
@@ -131,19 +133,19 @@ test('collect reads only four whole numbers; stop pauses the task; a 401 is answ
   try {
     await w.backend.begin(JOB);
     w.panel.tasks[0].findings = { critical: 1, high: 2, medium: '3', low: -1, extra: 99 };
-    assert.deepEqual(await w.backend.collect(5), { counts: { critical: 1, high: 2, medium: 0, low: 0 }, findings: [] });
+    assert.deepEqual(await w.backend.collect(5), { counts: { critical: 1, high: 2, medium: 0, low: 0 }, findings: [], report: '# Report\n\nWhat was tried.', activity: { tool_calls: 29, wall_seconds: 187, input_tokens: 5 } });
     assert.deepEqual(countsOf(null), { critical: 0, high: 0, medium: 0, low: 0 });
     await w.backend.stop(5);
     assert.ok(w.panel.calls.some((c) => c.url === '/api/tasks/1/control' && c.body.action === 'pause'));
     w.panel.unauthorizedOnce = true;
     const logins = () => w.panel.calls.filter((c) => c.url === '/api/auth/login').length;
     const before = logins();
-    assert.deepEqual(await w.backend.collect(5), { counts: { critical: 1, high: 2, medium: 0, low: 0 }, findings: [] });
+    assert.deepEqual(await w.backend.collect(5), { counts: { critical: 1, high: 2, medium: 0, low: 0 }, findings: [], report: '# Report\n\nWhat was tried.', activity: { tool_calls: 29, wall_seconds: 187, input_tokens: 5 } });
     assert.equal(logins() - before, 1);
   } finally { w.close(); }
 });
 
-test('collect also reads the task\'s findings as parsed JSON, for that task only, and fails when they cannot be read; ARTEX\'s Markdown report is never requested', async () => {
+test('collect also reads the task\'s findings as parsed JSON, for that task only, and fails when they cannot be read; the report and activity are read for that task too, best effort', async () => {
   const w = await world();
   try {
     await w.backend.begin(JOB);
@@ -151,7 +153,16 @@ test('collect also reads the task\'s findings as parsed JSON, for that task only
     const got = await w.backend.collect(5);
     assert.deepEqual(got.findings, [{ name: 'Exposed .env', severity: 'high' }]);
     assert.equal(w.panel.findingsUrl, '/api/exploration/findings?task_id=1');
-    assert.ok(!w.panel.calls.some((c) => c.url.startsWith('/api/report')), 'the report is not read');
+    assert.equal(w.panel.reportUrl, '/api/report?task_id=1', 'the report of that task, as text');
+    assert.equal(got.report, '# Report\n\nWhat was tried.');
+    assert.deepEqual(got.activity, { tool_calls: 29, wall_seconds: 187, input_tokens: 5 }, 'passed on as parsed JSON; the gateway keeps only two numbers');
+    w.panel.reportStatus = 'drop'; // a connection that dies is not a failed scan either
+    assert.equal((await w.backend.collect(5)).report, null);
+    w.panel.reportStatus = 500; w.panel.outcomeStatus = 500;
+    const noReport = await w.backend.collect(5);
+    assert.equal(noReport.report, null, 'a report that cannot be read does not fail the collect');
+    assert.equal(noReport.activity, null);
+    assert.equal(noReport.findings.length, 1);
     w.panel.findingsStatus = 500;
     await assert.rejects(w.backend.collect(5), /findings returned 500/, 'unreadable findings are a failed collect, not an empty list');
   } finally { w.close(); }

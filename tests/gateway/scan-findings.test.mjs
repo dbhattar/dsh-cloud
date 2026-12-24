@@ -2,7 +2,7 @@
 // Every defence has a test that fails without it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_FINDINGS, exportJson, exportMarkdown, plain, redact, sanitiseFindings, tally } from '../../gateway/src/scan-findings.js';
+import { MAX_FINDINGS, MAX_REPORT, activityOf, exportJson, exportMarkdown, plain, redact, sanitiseFindings, sanitiseReport, tally } from '../../gateway/src/scan-findings.js';
 
 const one = (f) => sanitiseFindings([f])[0];
 
@@ -89,4 +89,35 @@ test('the JSON export is valid JSON with the scan facts, a summary and no conten
   assert.deepEqual(j.summary, { critical: 0, high: 1, medium: 0, low: 1, info: 0 });
   assert.equal(j.findings.length, 2);
   assert.deepEqual(tally([]), { critical: 0, high: 0, medium: 0, low: 0, info: 0 });
+});
+
+test('the scanner report is plain, bounded and masked text; anything that is not text is nothing', () => {
+  const r = sanitiseReport('# Title\u0000\u202e\n\nTried /admin\u200b\r\nDB_PASSWORD=hunter2hunter2\nAuthorization: Bearer abc.def.ghi\n');
+  assert.equal(r, '# Title\n\nTried /admin\nDB_PASSWORD=[redacted]\nAuthorization: Bearer [redacted]');
+  assert.equal(sanitiseReport('x'.repeat(MAX_REPORT * 3)).length, MAX_REPORT);
+  for (const v of [null, undefined, 5, {}, ['a'], '', '   \n ']) assert.equal(sanitiseReport(v), null, String(v));
+  assert.ok(sanitiseReport('<script>alert(1)</script> [x](javascript:alert(1))').includes('<script>'), 'kept as the text it is: the page shows text and the exports fence it');
+});
+
+test('activity keeps two whole numbers and nothing else', () => {
+  assert.deepEqual(activityOf({ tool_calls: 29, wall_seconds: 187, input_tokens: 9, note: 'x' }), { toolCalls: 29, wallSeconds: 187 });
+  assert.deepEqual(activityOf({ tool_calls: '29', wall_seconds: -1 }), null);
+  assert.deepEqual(activityOf({ tool_calls: 3.5, wall_seconds: 10 }), { toolCalls: null, wallSeconds: 10 });
+  for (const v of [null, undefined, 4, 'x', []]) assert.equal(activityOf(v), null);
+});
+
+test('the exports carry the report and the activity, with the report in a fence nothing inside it can close, and say so when there are no findings', () => {
+  const scan = { id: 3, domain: 'a.example.org', profile: 'web_api', status: 'done', reason: null, startedAt: 1, finishedAt: 2 };
+  const evil = 'ok\n```\n# Injected heading\n[click](https://evil.example)\n```\n<img src=x onerror=alert(1)>';
+  const md = exportMarkdown(scan, [], { report: evil, activity: { toolCalls: 12, wallSeconds: 90 } });
+  assert.match(md, /No findings were recorded\./);
+  assert.match(md, /## What the scanner did\n\n12 commands and requests over 90 seconds\./);
+  const start = md.indexOf('````text');
+  assert.ok(start > 0, 'a longer fence than any run of backticks inside');
+  assert.ok(md.indexOf('# Injected heading') > start && md.indexOf('# Injected heading') < md.lastIndexOf('````'), 'inside the fence');
+  assert.equal(exportMarkdown(scan, []).includes('Scanner report'), false, 'no report, no section');
+  const js = JSON.parse(exportJson(scan, [], { report: 'r', activity: { toolCalls: 1, wallSeconds: 2 } }));
+  assert.equal(js.scannerReport, 'r');
+  assert.deepEqual(js.activity, { toolCalls: 1, wallSeconds: 2 });
+  assert.equal('scannerReport' in JSON.parse(exportJson(scan, [])), false);
 });

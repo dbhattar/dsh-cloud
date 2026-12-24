@@ -2,7 +2,7 @@
 // the time formats. Each test fails when the rule it names is removed (see the mutation list in docs/design-scan-ui.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NO_FILTERS, applyFilters, classLabel, countByClass, countBySeverity, formatDuration, progressOf, shares, stepsOf } from '../../gateway/web/src/findings-view.ts';
+import { NO_FILTERS, applyFilters, classLabel, countByClass, countBySeverity, formatDuration, progressOf, reportBlocks, shares, stepsOf } from '../../gateway/web/src/findings-view.ts';
 
 const F = (name, severity, vulnclass = '', extra = {}) => ({ name, severity, vulnclass, summary: '', evidence: '', status: 'pending', verification: 'unverified', assets: [], ...extra });
 const LIST = [
@@ -107,4 +107,22 @@ test('trendOf: the serious counts of the last finished scans of one domain, olde
   assert.match(trendWords([{ id: 1, at: 1, serious: 0 }, { id: 2, at: 2, serious: 3 }]), /up from 0/);
   assert.equal(trendWords(t.slice(0, 1)), null, 'one point is not a trend');
   assert.equal(trendWords([]), null);
+});
+
+test('the report is drawn from four block types as text: HTML, links and marks inside it stay characters or words, and an open fence is closed by the end', () => {
+  const blocks = reportBlocks('# Title\n\nSome **bold** text with a [link](https://evil.example) and <b>html</b>\nsecond line\n\n- one\n- two `code`\n\n```\n<script>alert(1)</script>\n# not a heading\n```\n## Next\nafter');
+  assert.deepEqual(blocks, [
+    { kind: 'heading', level: 1, text: 'Title' },
+    { kind: 'paragraph', text: 'Some bold text with a link and <b>html</b> second line' },
+    { kind: 'list', items: ['one', 'two code'] },
+    { kind: 'code', text: '<script>alert(1)</script>\n# not a heading' },
+    { kind: 'heading', level: 2, text: 'Next' },
+    { kind: 'paragraph', text: 'after' },
+  ]);
+  assert.deepEqual(reportBlocks('uses DB_PASSWORD and __init__ in info_disclosure'), [{ kind: 'paragraph', text: 'uses DB_PASSWORD and __init__ in info_disclosure' }], 'underscores are part of names');
+  assert.deepEqual(reportBlocks('```\nunclosed'), [{ kind: 'code', text: 'unclosed' }]);
+  assert.deepEqual(reportBlocks(''), []);
+  assert.ok(reportBlocks('# '.repeat(1) + 'x\n'.repeat(1)).length === 1);
+  assert.ok(reportBlocks('a\n\n'.repeat(5000)).length <= 2000, 'bounded');
+  assert.equal(reportBlocks('###### deep')[0].level, 3, 'deeper headings are level 3');
 });

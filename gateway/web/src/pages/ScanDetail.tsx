@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell, NotEnabled } from '../AppShell.tsx';
 import { Button, ErrorNote } from '../controls.tsx';
 import { SEVERITY_LABEL, SeverityBar, SeverityChip } from '../Severity.tsx';
-import { NO_FILTERS, SEVERITIES, applyFilters, classLabel, classOf, countByClass, countBySeverity, formatDuration, progressOf, stepsOf, type Filters, type Finding, type Severity } from '../findings-view.ts';
-import { REASON_LABEL, STATUS_LABEL, api, day, isActive, repeatBody, when, type Compare, type FindingsView, type ScanItem, type ScanView } from '../scans-api.ts';
+import { NO_FILTERS, SEVERITIES, applyFilters, classLabel, classOf, countByClass, countBySeverity, formatDuration, progressOf, reportBlocks, stepsOf, type Filters, type Finding, type Severity } from '../findings-view.ts';
+import { REASON_LABEL, STATUS_LABEL, api, day, isActive, repeatBody, when, type Compare, type FindingsView, type ScanItem, type ScanReport, type ScanView } from '../scans-api.ts';
 import styles from './ScanDetail.module.css';
 
 const REFRESH_MS = 5000;
@@ -124,11 +124,40 @@ function Changes({ c, onOnlyNew, onlyNew }: { c: Compare; onOnlyNew: (on: boolea
   );
 }
 
+/** What the scanner did and wrote down, for any finished scan (a scan that found nothing still says what it looked at). Plain text blocks only. */
+function ReportPanel({ data, empty }: { data: ScanReport | 'error' | null; empty: boolean }) {
+  const blocks = useMemo(() => (data && data !== 'error' && data.report ? reportBlocks(data.report) : []), [data]);
+  if (data === null) return <p className={styles.fine} role="status">Loading the scanner report…</p>;
+  if (data === 'error') return <ErrorNote>The scanner report could not be loaded.</ErrorNote>;
+  const a = data.activity;
+  const did = a ? `${a.toolCalls !== null ? `${a.toolCalls} commands and requests` : ''}${a.toolCalls !== null && a.wallSeconds !== null ? ' over ' : ''}${a.wallSeconds !== null ? formatDuration(a.wallSeconds) : ''}` : '';
+  if (!data.report && !did) return empty ? <p className={styles.fine}>No scanner report was kept for this scan.</p> : null;
+  return (
+    <section className={styles.card} aria-labelledby="report-h">
+      <h2 id="report-h" className={styles.h2}>Scanner report</h2>
+      {did && <p className={styles.fine}>The scanner ran {did}.</p>}
+      {data.report ? (
+        <details className={styles.report} open={empty}>
+          <summary>Read the report</summary>
+          <div className={styles.reportBody}>
+            {blocks.map((b, i) => b.kind === 'heading' ? <p key={i} className={styles.rh} data-level={b.level}>{b.text}</p>
+              : b.kind === 'list' ? <ul key={i}>{b.items.map((t, j) => <li key={j}>{t}</li>)}</ul>
+              : b.kind === 'code' ? <pre key={i} className={styles.rcode}>{b.text}</pre>
+              : <p key={i}>{b.text}</p>)}
+          </div>
+          <p className={styles.fine}>Written by an AI model from what the site returned. It is not verified, and credential-like values are masked as well as we can.</p>
+        </details>
+      ) : <p className={styles.fine}>The scanner wrote no report this time.</p>}
+    </section>
+  );
+}
+
 /** One scan: where it is, and when it is over what it found, as a summary, a chart by class and a table to filter, with a panel for each finding. */
 export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = false }: { id: number; email: string; isAdmin?: boolean | undefined; enabled?: boolean | undefined; sandboxUi?: boolean | undefined }) {
   const back = `/gw/scans/${id}`;
   const [view, setView] = useState<ScanView | null>(null);
   const [findings, setFindings] = useState<FindingsView | 'error' | null>(null);
+  const [report, setReport] = useState<ScanReport | 'error' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [picked, setPicked] = useState<Finding | null>(null);
@@ -158,6 +187,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
     if (!over || fetched.current) return;
     fetched.current = true;
     void api<FindingsView>('GET', `/gw/api/scans/${id}/findings`, back).then((r) => { if (live.current) setFindings(r.ok && Array.isArray(r.data.findings) ? r.data : 'error'); });
+    void api<ScanReport>('GET', `/gw/api/scans/${id}/report`, back).then((r) => { if (live.current) setReport(r.ok ? r.data : 'error'); });
   }, [over, id, back]);
 
   const list = Array.isArray((findings as FindingsView | null)?.findings) ? (findings as FindingsView).findings : null;
@@ -210,7 +240,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
             <div className={styles.actions}>
               {active && <button type="button" className={clsx(styles.btn, arm && styles.armed)} disabled={busy} onClick={() => void cancel()} onBlur={() => setArm(false)}>{busy ? 'Cancelling…' : arm ? 'Confirm cancel' : 'Cancel scan'}</button>}
               {!active && view?.domains.some((d) => d.domain === scan.domain) && <Button disabled={busy || view?.scans.some((x) => isActive(x.status))} title={view?.scans.some((x) => isActive(x.status)) ? 'Another scan is running. Wait for it or cancel it first.' : undefined} onClick={() => void again()}>{busy ? 'Starting…' : 'Scan again'}</Button>}
-              {!active && (list?.length ?? 0) > 0 && (
+              {!active && list !== null && (
                 <>
                   <a className={styles.btn} href={`/gw/api/scans/${id}/export?format=md`} download>Download report</a>
                   <a className={styles.btn} href={`/gw/api/scans/${id}/export?format=json`} download>JSON</a>
@@ -285,6 +315,7 @@ export function ScanDetail({ id, email, isAdmin, enabled = true, sandboxUi = fal
               </section>
             </>
           )}
+          {over && list && <ReportPanel data={report} empty={list.length === 0} />}
           {scan.finishedAt && <p className={styles.fine}>Finished {day(scan.finishedAt)}.{scan.budgetUsed !== null && ` It used ${Math.round(scan.budgetUsed * 100)}% of the work it was allowed.`}</p>}
         </>
       )}

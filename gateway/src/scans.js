@@ -6,7 +6,7 @@
 //
 //   begin({ scanId, userId, host, profile, depth, task })  create the instance and the task; resolves when the scan is running (throws if it cannot)
 //   poll(scanId)                                    -> 'running' | 'finished' | 'failed' | 'unknown' ('unknown': no such instance any more)
-//   collect(scanId)                                 -> { counts: { critical, high, medium, low }, findings: [...] } (findings are untrusted: scan-findings.js reduces them before anything is stored)
+//   collect(scanId)                                 -> { counts: { critical, high, medium, low }, findings: [...], report?: string, activity?: { tool_calls, wall_seconds } } (all untrusted: scan-findings.js reduces them before anything is stored)
 //   usage(scanId)                                   optional: -> { used, budget, exhausted } of the scan's model budget; when exhausted the scan is ended (reason `budget`), because ARTEX keeps running after the proxy refuses it
 //   stop(scanId)                                    ask the scan to stop (time limit, budget, cancel); best effort
 //   remove(scanId)                                  remove the instance and its data; must be safe to call twice
@@ -15,7 +15,7 @@
 // States: queued -> starting -> running -> collecting -> done | stopped | failed. A scan that is stopped or fails still goes through collecting, so
 // partial findings are kept. `reason` says why it is not simply done: cancelled, time_limit, budget, start_failed, backend_failed, collect_failed, lost.
 import { SCAN_ACTIVE, ScanError } from './db.js';
-import { sanitiseFindings } from './scan-findings.js';
+import { sanitiseFindings, sanitiseReport, activityOf } from './scan-findings.js';
 import { depthOf, focusSentence, optionSentences, parseChoices } from './scan-options.js';
 
 /** What the person can ask for. `auth_access` needs test credentials, which come with a later slice. */
@@ -224,11 +224,15 @@ export class ScanManager {
   async #finish(scan) {
     let counts = null;
     let findings = null;
+    let report = null;
+    let activity = null;
     let reason = scan.reason;
     try {
       const got = await this.backend.collect(scan.id);
       counts = cleanCounts(got?.counts);
       findings = sanitiseFindings(got?.findings);
+      report = sanitiseReport(got?.report);
+      activity = activityOf(got?.activity);
     } catch (e) {
       this.log(`scan ${scan.id} collect failed: ${e.message}`);
       reason ??= 'collect_failed';
@@ -236,6 +240,9 @@ export class ScanManager {
     // Kept before the instance goes: once it is removed there is nothing to read again.
     if (findings) {
       try { this.store.saveFindings(scan.id, findings); } catch (e) { this.log(`scan ${scan.id} could not store its findings: ${e.message}`); reason ??= 'collect_failed'; }
+    }
+    if (report !== null || activity !== null) {
+      try { this.store.saveReport(scan.id, report, activity); } catch (e) { this.log(`scan ${scan.id} could not store its report: ${e.message}`); }
     }
     try { await this.backend.remove(scan.id); } catch (e) { this.log(`scan ${scan.id} remove failed: ${e.message}`); }
     const status = reason === null || reason === undefined ? 'done' : ['cancelled', 'time_limit', 'budget'].includes(reason) ? 'stopped' : 'failed';
