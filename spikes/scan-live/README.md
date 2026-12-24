@@ -1,3 +1,5 @@
 # Live check of the managed scan path
 
 See [../../docs/research-artex.md](../../docs/research-artex.md#live-check-of-the-managed-scan-path-2026-12-23). `up.sh` brings up (or `--down` removes) the shared `spk-live-*` containers on the current Docker context; `live.mjs full|cancel` drives one scan with the real gateway scan code and a stand-in runner. Throwaway only: it refuses any name that is not `spk-live-*`.
+
+**Options added for the budget and credential checks (2026-12-23 and 24):** `up.sh --quick-budget N --deep-budget N` set the per-depth budgets, `--auth-target` serves `target-auth.js` (a demo shop with a sign-in and made-up account), `--capture` puts `capture-llm.mjs` between the proxy and the real model to record where a canary string appears (booleans only, never bodies). `live.mjs full|cancel|probe` take `--preset quick|standard|deep` and `--with-creds` (sends the demo account in the task creation request); `probe` asks ARTEX's task-credentials API what it accepts, with made-up values. See [the spike write-up](../../docs/research-artex.md#spike-can-a-scan-sign-in-with-a-stored-login-2026-12-24).

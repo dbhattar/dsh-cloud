@@ -245,3 +245,40 @@ One Quick scan through the real `ScanManager`, the real `ArtexScanBackend` and t
 **Not shown by this run:** a finding was not produced (the scan stopped about 50 seconds in, which is what a 300k budget buys), so partial findings kept on a budget stop were not seen live; they are covered by a unit test only. The Standard and Deep budgets were not run live. The real runner, the egress proxy and the gateway routes are still not verified live, as above. One scan is one observation: the 48 seconds say nothing about how long a real Quick scan with its default budget (1,050,000) takes.
 
 Everything made was named `spk-live-*` and removed afterwards (`up.sh --down`); the owner's `dshcloud-*` stack was running throughout and was not touched. The two images (`spk-live-artex`, `spk-live-llm`) were left on the VM for the next run.
+
+## Spike: can a scan sign in with a stored login? (2026-12-24)
+
+Question from [design-scan-ui.md](design-scan-ui.md), P3: the gateway can store a test account (sealed, never shown), but how does ARTEX take a login, does the agent use it, and where does the password go? Method: the live harness ([spikes/scan-live/](../spikes/scan-live/)), ARTEX 0.7.2 on Lima (aarch64, gVisor), the owner's configured model through OpenRouter (key from the untracked `.env`, never printed), a demo shop with a sign-in (`target-auth.js`: one made-up account, `spike-user` with a made-up password, used nowhere else). Everything was named `spk-live-*` and removed afterwards; the owner's `dshcloud-*` stack was not touched. The ARTEX side was read from the API's own answers and from strings in the binary (read in source, not from vendor documentation, which I did not find in the image).
+
+### What ARTEX offers (verified live unless marked)
+
+- **A task has credentials.** `GET|POST /api/tasks/{id}/credentials` and `DELETE /api/tasks/{id}/credentials/{cid}`. A credential needs a **`domain` and a `username`** (400 "credential domain and username are required" otherwise); the password is optional. The record kept is `{id, task_id, domain, username, password, note, source: "user", created_at, updated_at}`. Other fields I sent (`label`, `name`, `role`, `kind`, `type`, `secret`, `value`, `token`, `cookie`, `header`, `login_url`, `notes`) were silently dropped, so ARTEX takes **username and password, not cookies, tokens or custom headers**.
+- **The password is masked on every read** (`"password": "__masked__"`, or `""` when none was given); the API never returns it.
+- **They can go in the task creation request:** `POST /api/tasks` with `credentials: [{domain, username, password}]` created the task and its credential list in one call (so the agent has them from its first turn, and nothing is added after a task is already running).
+- **The domain is not checked against the target.** `https://demo.spk-live.test/x` and `other.example.net` were accepted. Anything that passes a domain must set it from the scan's own verified host and never from a person's input.
+- **The agent can read them:** the model is offered a tool `list_task_credentials` (first seen on request 9 in the recorded run), and the string table also has a credential-binding step at task seeding (read in source only; what a binding does was not tested).
+
+### Did a scan sign in? Yes (indirectly). Did it find what is behind the sign-in? Not shown.
+
+Two scans of the same demo shop, Quick depth with a 2,500,000-token budget, one without credentials, one with (`live.mjs full --preset quick --with-creds`):
+
+| | without | with credentials |
+| --- | --- | --- |
+| ended | stopped on budget at 218 s | stopped on budget at 329 s |
+| findings | medium: exposed `.env`; low: missing headers and server version | five lows, including **"Session cookie (sid) missing Secure and SameSite"**, plus `.env`, headers, server version, a local-CA certificate note |
+
+The `sid` cookie is only issued by a successful `POST /login`, so the finding is evidence that the agent signed in with the stored account; the run without credentials has no such finding. **But neither run found the two flaws seeded behind the sign-in** (any order readable at `/account/orders/N`, reflected XSS at `/account/profile`). The agent signed in and then spent its budget elsewhere. This is one run of each with a stochastic model, so it shows that signing in can happen, not how often a scan then finds what a sign-in unlocks; that needs several runs, ideally at the Standard budget, and was not done.
+
+### The password reaches the model (verified, and the main finding)
+
+A recording hop (`capture-llm.mjs`) sat between the llm-proxy and the real model, noting only where a canary string (the made-up password) appeared in each request, never the bodies. In one with-credentials scan (172 s, cancelled): **the plain password was in the messages of 63 of 91 model requests**, first in request 4, as part of a user-role message (never in the tool schemas), and `list_task_credentials` was offered from request 9. So a stored password is sent to the model provider (OpenRouter and whoever it routes to) over and over, and is part of what ARTEX's agent conversation holds. The gateway's seal protects it at rest only.
+
+### What this means for wiring it in (not built)
+
+1. **Test accounts only, said in words at the point of saving and again at the scan:** the scanner and its AI model will see this password; use a dedicated account with the least access, never a real person's. The Domains form already says "never a real person's"; it must also say the model sees it.
+2. **The gateway opens the sealed secret only inside `begin`, and sends it in the task creation request** (`credentials: [{domain: <the scan's verified host>, username, password}]`), never from the browser, never after the task exists, never logged. ARTEX keeps it in the instance's own database on a volume that is removed with the instance. The scan is bound to one stored account chosen from the person's own accounts for that domain (ownership and domain match checked at submit, again at begin).
+3. **Findings can echo the password.** The model sees it and writes the findings; the existing redaction masks `password=...` shapes, not a bare string. Before wiring: mask the exact password (and username if wanted) of the scan in every finding field before storing, with a test that fails without it.
+4. **A hostile page could ask the agent to repeat the password** (prompt injection from the scanned site). The scan's egress is one host, so the password cannot leave by network, but it can appear in a finding the person reads, which is where item 3 stops it from being stored.
+5. **Budget and time:** signing in costs a few turns, not a different budget. Authenticated depth may want the Deep preset; not measured.
+
+**Not verified:** that the agent finds authenticated flaws more often with a login than without (one run each, none found); how it handles a login form that is not username and password (SSO, a CAPTCHA, a second factor), which ARTEX's own skills say it must not try to bypass; whether the password appears in ARTEX's own logs or exported report (the report was not read); the `credentials_acl` and binding options in the string table; behaviour with two accounts; the real runner and egress proxy (the harness is the stand-in as before). The Docker suites were not run.
