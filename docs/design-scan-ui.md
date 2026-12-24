@@ -153,6 +153,6 @@ A stable fingerprint per finding (hash of class, normalised title and first asse
 
 ## Open points for the owner
 
-- **Brand:** the wordmark says "Framewrite Workspace", and titles and mails say workspace; a rename is separate.
+- **Brand (decided by the owner, 2026-12-23):** keep the current name. The wordmark stays "Framewrite Workspace", and page titles and mails keep saying workspace. No rename is planned.
 - **Access:** whether the ARTEX grant (`scripts/kinds.sh grant`) stays how accounts get scanning, or becomes a default for every account.
 - **Presets:** the default depths (10, 30 and 60 minutes) are the proposal of the P2c slice, not something the owner has tuned; the token budgets per depth below are first guesses, to be set from real scans (the admin can change them).
