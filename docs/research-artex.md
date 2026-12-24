@@ -231,3 +231,17 @@ Run on the Lima VM `dsh-linux` (aarch64, gVisor `runsc`), ARTEX 0.7.2 image buil
 **Not verified:** the real runner path (instance creation by the runner, the egress proxy and its single-host rule, the host pinning), the gateway HTTP routes against a real scan, the Scans page showing a real scan's findings, a task that finishes by itself (the longest scan was 10 minutes and none finished), the `assets` field (all six findings came back with none; the shape is still a guess), whether the masking changed anything in real evidence (the `.env` finding's evidence was not read back), a scan of a real third-party site (none was scanned), more than one scan at a time.
 
 **What this suggests changing (not done):** (1) end a scan when its budget is spent, instead of waiting for the time limit: the proxy knows, the gateway does not (it would need a per-job usage call in the admin API); (2) say in the page that a domain must serve HTTPS, or have the task say which scheme to use; (3) the 6-minute scan used 3M tokens, so the default 3M budget stops a scan at about the point where it has found the obvious problems; the owner should set it knowing that.
+
+### Follow-up, 2026-12-23: the budget stop and the per-depth budget, run live
+
+One Quick scan through the real `ScanManager`, the real `ArtexScanBackend` and the real ARTEX image (0.7.2) on Lima (aarch64, gVisor), the same stand-in runner and demo target as above, and a throwaway llm-proxy built from this repository with `SCAN_JOB_TOKEN_BUDGET_QUICK=300000` (Standard left at 3,000,000). The model was the owner's configured one, through OpenRouter; the key was read from the untracked `.env` into the environment of the run and never printed or logged. Run with `node spikes/scan-live/live.mjs full --preset quick --minutes 10` after `up.sh --job-budget 3000000 --quick-budget 300000`.
+
+**Verified (live):**
+- The scan was submitted with `preset: quick`, and the proxy reported the budget **300,000, not the Standard 3,000,000**: the depth reached the proxy through the token issue and the per-depth setting applied.
+- The manager read the usage on each pass (9,981, then 136,334, then 161,086 of 300,000) and, on the pass after the proxy's count crossed the budget, ended the scan as **`stopped` with reason `budget`** at 63 seconds, 48 seconds after it began running. Before this change ARTEX would have idled to the 10-minute limit.
+- The stored row kept `workUsed = 1` (the share of its allowance used when it ended), which is what the scan page's "It used N% of the work it was allowed" reads.
+- The instance, its volumes and its forwarder were removed (0 instances and 0 volumes left), and the audit trail had `scan.created`, `scan.started`, `scan.finished` with no model text.
+
+**Not shown by this run:** a finding was not produced (the scan stopped about 50 seconds in, which is what a 300k budget buys), so partial findings kept on a budget stop were not seen live; they are covered by a unit test only. The Standard and Deep budgets were not run live. The real runner, the egress proxy and the gateway routes are still not verified live, as above. One scan is one observation: the 48 seconds say nothing about how long a real Quick scan with its default budget (1,050,000) takes.
+
+Everything made was named `spk-live-*` and removed afterwards (`up.sh --down`); the owner's `dshcloud-*` stack was running throughout and was not touched. The two images (`spk-live-artex`, `spk-live-llm`) were left on the VM for the next run.

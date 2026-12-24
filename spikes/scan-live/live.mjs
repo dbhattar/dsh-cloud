@@ -32,7 +32,9 @@ const log = (m) => console.log(`[${String(Math.round((Date.now() - t0) / 1000)).
 
 const [mode, ...rest] = process.argv.slice(2);
 const opt = (k, d) => { const i = rest.indexOf(k); return i >= 0 ? Number(rest[i + 1]) : d; };
-if (!['full', 'cancel'].includes(mode)) { console.error('usage: live.mjs full|cancel [--job-budget N] [--minutes N]'); process.exit(2); }
+const strOpt = (k, d) => { const i = rest.indexOf(k); return i >= 0 ? rest[i + 1] : d; };
+const preset = strOpt('--preset', null); // quick, standard or deep: the depth the budget follows (P2c); without it the older request shape (Standard budget)
+if (!['full', 'cancel'].includes(mode)) { console.error('usage: live.mjs full|cancel [--preset quick|standard|deep] [--minutes N]'); process.exit(2); }
 if (!MODEL) { console.error('SCAN_MODEL is required (the model the proxy allows)'); process.exit(2); }
 
 const cfg = loadConfig({ PUBLIC_URL: 'https://localhost/', RUNNER_URL: 'http://r:1', RUNNER_SECRET: 'spk-live-runner-secret-0123456789' });
@@ -109,8 +111,8 @@ async function rawTask(scanId) {
 const dom = store.declareDomain(uid, 'demo.spk-live.test');
 store.markDomainChecked(uid, dom.id, true);
 const minutes = opt('--minutes', 10);
-const scan = scans.submit({ id: uid }, { domainId: dom.id, profile: 'web_api', timeoutSeconds: minutes * 60 });
-log(`submitted scan ${scan.id} (${mode}), time limit ${minutes} min`);
+const scan = scans.submit({ id: uid }, preset ? { domainId: dom.id, preset, timeoutSeconds: minutes * 60 } : { domainId: dom.id, profile: 'web_api', timeoutSeconds: minutes * 60 });
+log(`submitted scan ${scan.id} (${mode}${preset ? `, ${preset}` : ''}), time limit ${minutes} min`);
 
 let last = '';
 let lastRaw = '';
@@ -131,6 +133,9 @@ for (;;) {
       if (u.scans) log(`proxy: scan tokens today ${u.scans.used}, job limit ${u.scans.jobLimit}`);
     } catch { /* not important */ }
   }
+  if (s.status === 'running') {
+    try { const u = await llm.scanUsage(scanSandboxId(scan.id)); log(`proxy job budget: used ${u.used} of ${u.budget} (exhausted: ${u.exhausted})`); } catch { /* not important */ }
+  }
   if (mode === 'cancel' && !cancelled && s.status === 'running' && Date.now() - t0 > 150_000) {
     log('cancelling');
     await scans.cancel({ id: uid }, scan.id);
@@ -141,7 +146,7 @@ for (;;) {
   await new Promise((r) => setTimeout(r, 15_000));
 }
 const fin = store.scanById(scan.id);
-log(`final: status=${fin.status} reason=${fin.reason} counts=${JSON.stringify(fin.counts)}`);
+log(`final: status=${fin.status} reason=${fin.reason} counts=${JSON.stringify(fin.counts)} workUsed=${fin.workUsed}`);
 const f = store.findingsOf(uid, scan.id) ?? [];
 log(`stored findings: ${f.length}`);
 for (const x of f) log(`  [${x.severity}] ${x.name} | class=${x.vulnclass} status=${x.status} verification=${x.verification} assets=${x.assets.length} evidenceChars=${x.evidence.length}`);
