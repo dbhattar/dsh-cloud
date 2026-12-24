@@ -10,7 +10,7 @@ import { SCAN_PROFILES, ScanManager, TASK_SETTINGS, buildTask } from '../../gate
 /** A backend that does what the test tells it to. `calls` records every call in order. */
 function fakeBackend() {
   const b = {
-    calls: [], state: new Map(), beginGate: null, beginError: null, collectError: null, counts: { critical: 0, high: 1, medium: 2, low: 0 }, findings: [], pollError: null,
+    calls: [], state: new Map(), beginGate: null, beginError: null, collectError: null, report: undefined, activity: undefined, counts: { critical: 0, high: 1, medium: 2, low: 0 }, findings: [], pollError: null,
     async begin(job) {
       b.calls.push(['begin', job.scanId]);
       b.lastJob = job;
@@ -19,7 +19,7 @@ function fakeBackend() {
       b.state.set(job.scanId, 'running');
     },
     async poll(id) { b.calls.push(['poll', id]); if (b.pollError) throw new Error(b.pollError); return b.state.get(id) ?? 'unknown'; },
-    async collect(id) { b.calls.push(['collect', id]); if (b.collectError) throw new Error(b.collectError); return { counts: b.counts, findings: b.findings }; },
+    async collect(id) { b.calls.push(['collect', id]); if (b.collectError) throw new Error(b.collectError); return { counts: b.counts, findings: b.findings, report: b.report, activity: b.activity }; },
     async stop(id) { b.calls.push(['stop', id]); },
     async remove(id) { b.calls.push(['remove', id]); b.state.delete(id); },
   };
@@ -416,4 +416,34 @@ test('how much of its budget a scan had used is kept when it ends, and is null w
   w2.backend.state.set(b.id, 'finished');
   await w2.scans.tick(); await w2.scans.tick(); await settle();
   assert.equal(w2.store.scanById(b.id).workUsed, null, 'no usage call, no figure');
+});
+
+test('the report and activity a backend returns are sanitised and kept for the scan, even with no findings; a backend without them leaves nothing; a store failure does not fail the scan', async () => {
+  const w = world();
+  const [u] = w.users;
+  w.backend.counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  w.backend.report = '# Report\nDB_PASSWORD=hunter2hunter2\u0000';
+  w.backend.activity = { tool_calls: 7, wall_seconds: 60, secret: 'x' };
+  const scan = w.scans.submit(u, { domainId: w.verified(u, 'app.example.org'), profile: 'web_api' });
+  await w.scans.tick(); await settle();
+  w.backend.state.set(scan.id, 'finished');
+  await w.scans.tick(); await w.scans.tick();
+  assert.equal(w.store.scanById(scan.id).status, 'done');
+  assert.deepEqual(w.store.findingsOf(u.id, scan.id), []);
+  assert.deepEqual(w.store.reportOf(u.id, scan.id), { report: '# Report\nDB_PASSWORD=[redacted]', activity: { toolCalls: 7, wallSeconds: 60 } });
+
+  w.backend.report = undefined; w.backend.activity = undefined;
+  const plain = w.scans.submit(u, { domainId: w.verified(u, 'two.example.org'), profile: 'web_api' });
+  await w.scans.tick(); await settle();
+  w.backend.state.set(plain.id, 'finished');
+  await w.scans.tick(); await w.scans.tick();
+  assert.deepEqual(w.store.reportOf(u.id, plain.id), { report: null, activity: null });
+
+  w.backend.report = '# again';
+  w.store.saveReport = () => { throw new Error('disk full'); };
+  const third = w.scans.submit(u, { domainId: w.verified(u, 'three.example.org'), profile: 'web_api' });
+  await w.scans.tick(); await settle();
+  w.backend.state.set(third.id, 'finished');
+  await w.scans.tick(); await w.scans.tick();
+  assert.equal(w.store.scanById(third.id).status, 'done', 'a report that cannot be stored does not fail the scan');
 });

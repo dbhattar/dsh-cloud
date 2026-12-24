@@ -1,9 +1,10 @@
 // What a scan found, made safe to store and show (docs/design-scan-service.md, slice S3).
 //
 // Everything in a finding is untrusted twice over: the scanned site wrote some of it (a page can carry text meant to steer a model or a reader) and a
-// model wrote the rest. So the gateway never keeps ARTEX's own report (a Markdown document it would have to render); it keeps a fixed set of fields,
-// each reduced to plain text of a bounded size, and builds its own exports from them. Nothing here is ever sent back to a model. Nothing is rendered as
-// HTML or as a link by the page (it shows text), and the Markdown export puts every value in a code fence, so pasting it elsewhere cannot inject markup.
+// model wrote the rest. So the gateway keeps a fixed set of fields, each reduced to plain text of a bounded size, and builds its own exports from them.
+// ARTEX's own report (Markdown, the same untrusted text) is kept too, so a scan that found nothing can still say what it did, but only as bounded plain
+// text (sanitiseReport): the page draws it from a few block types, never as HTML or a link, and the exports put it in a code fence. Nothing here is ever
+// sent back to a model.
 
 import { createHash } from 'node:crypto';
 
@@ -25,6 +26,8 @@ export function plain(v, max, { multiline = false } = {}) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
+export const MAX_REPORT = 100_000;
+
 const MASK = '[redacted]';
 /**
  * Values that look like credentials are masked, keeping the name that says what was exposed: a finding that says "the .env file exposes DB_PASSWORD" is
@@ -40,6 +43,21 @@ export function redact(text) {
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, MASK)
     .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|xox[abprs])[-_][A-Za-z0-9_-]{16,}/g, MASK)
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, MASK);
+}
+
+/** ARTEX's report as plain text for storage: control and direction characters gone, credential-like values masked, at most MAX_REPORT characters. Not text at all is null. */
+export function sanitiseReport(raw) {
+  if (typeof raw !== 'string') return null;
+  const text = redact(plain(raw, MAX_REPORT, { multiline: true }));
+  return text === '' ? null : text;
+}
+
+/** What the scanner did, from ARTEX's outcome: two whole numbers (commands run, seconds of work) or null. Nothing else from the outcome is kept. */
+export function activityOf(raw) {
+  const whole = (v) => (Number.isInteger(v) && v >= 0 && v <= 1e9 ? v : null);
+  const toolCalls = whole(raw?.tool_calls);
+  const wallSeconds = whole(raw?.wall_seconds);
+  return toolCalls === null && wallSeconds === null ? null : { toolCalls, wallSeconds };
 }
 
 function severityOf(v) {
@@ -152,17 +170,19 @@ export function tallyClasses(findings) {
 const ISO = (t) => (Number.isFinite(t) ? new Date(t).toISOString() : null);
 
 /** The JSON export: what the page shows, plus the scan's own facts. */
-export function exportJson(scan, findings) {
+export function exportJson(scan, findings, extra = null) {
   return JSON.stringify({
     scan: { id: scan.id, domain: scan.domain, profile: scan.profile, status: scan.status, reason: scan.reason, startedAt: ISO(scan.startedAt), finishedAt: ISO(scan.finishedAt) },
     notice: 'Findings come from an automated scan. Text in them was written by the scanned site and by an AI model and is not verified. Credential-like values are masked on a best-effort basis.',
     summary: tally(findings),
     findings,
+    ...(extra?.activity ? { activity: extra.activity } : {}),
+    ...(extra?.report ? { scannerReport: extra.report } : {}),
   }, null, 2);
 }
 
 /** The Markdown export. Every piece of scanned text sits in a code fence or a one-line code span, so it cannot add headings, links or HTML. */
-export function exportMarkdown(scan, findings) {
+export function exportMarkdown(scan, findings, extra = null) {
   const span = (s) => `\`${s.replace(/`/g, "'")}\``;
   const t = tally(findings);
   const lines = [
@@ -183,5 +203,8 @@ export function exportMarkdown(scan, findings) {
     if (f.evidence) lines.push('Evidence:', '', fenced(f.evidence), '');
   });
   if (!findings.length) lines.push('No findings were recorded.', '');
+  const a = extra?.activity;
+  if (a) lines.push('## What the scanner did', '', `${a.toolCalls !== null ? `${a.toolCalls} commands and requests` : ''}${a.toolCalls !== null && a.wallSeconds !== null ? ' over ' : ''}${a.wallSeconds !== null ? `${a.wallSeconds} seconds` : ''}.`, '');
+  if (extra?.report) lines.push('## Scanner report', '', 'The scanner\'s own report, as plain text. It was written by an AI model from what the site returned and is not verified.', '', fenced(extra.report), '');
   return lines.join('\n');
 }

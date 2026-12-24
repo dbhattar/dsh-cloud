@@ -200,6 +200,11 @@ export class Store {
         finding TEXT NOT NULL,
         PRIMARY KEY (scan_id, position)
       );
+      CREATE TABLE IF NOT EXISTS scan_reports (
+        scan_id INTEGER PRIMARY KEY REFERENCES scans(id),
+        report TEXT,
+        activity TEXT
+      );
     `);
     // Columns added after the first release: add them to databases that predate them.
     const columns = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
@@ -585,6 +590,16 @@ export class Store {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+  /** Keep the scanner's report (sanitised plain text or null) and activity ({ toolCalls, wallSeconds } or null) for a scan; a second call replaces the first. */
+  saveReport(scanId, report, activity) {
+    this.db.prepare('INSERT OR REPLACE INTO scan_reports (scan_id, report, activity) VALUES (?, ?, ?)').run(scanId, report, activity ? JSON.stringify(activity) : null);
+  }
+  /** { report, activity } of one of this account's scans (both null for a scan that has none, e.g. one made before reports were kept), or null when the account has no such scan. */
+  reportOf(userId, scanId) {
+    if (!this.scanOf(userId, scanId)) return null;
+    const r = this.db.prepare('SELECT report, activity FROM scan_reports WHERE scan_id = ?').get(scanId);
+    return { report: r?.report ?? null, activity: r?.activity ? JSON.parse(r.activity) : null };
   }
   /** The findings of one of this account's scans, in stored order, or null when the account has no such scan (another account's id answers the same). */
   findingsOf(userId, scanId) {

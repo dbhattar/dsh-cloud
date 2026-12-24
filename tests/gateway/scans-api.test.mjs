@@ -211,7 +211,7 @@ test('findings and downloads: only the owner reads them; another account, a stra
     assert.equal(mine.json.summary.high, 1);
     const missing = await w.call('GET', '/gw/api/scans/999999/findings', { cookie: w.jar.a });
     assert.equal(missing.status, 404);
-    for (const path of [`/gw/api/scans/${scan.id}/findings`, `/gw/api/scans/${scan.id}/export?format=md`, `/gw/api/scans/${scan.id}/export?format=json`]) {
+    for (const path of [`/gw/api/scans/${scan.id}/findings`, `/gw/api/scans/${scan.id}/report`, `/gw/api/scans/${scan.id}/export?format=md`, `/gw/api/scans/${scan.id}/export?format=json`]) {
       const other = await w.call('GET', path, { cookie: w.jar.b }); // bob has ARTEX too, and it is not his scan
       assert.equal(other.status, 404, path);
       assert.equal(other.json.error, 'No such scan.');
@@ -280,5 +280,31 @@ test('the pages /gw/overview and /gw/scans/ID: signed out goes to sign-in, an ac
       assert.ok(r.status < 500, `${path} is not a 5xx`);
     }
     assert.equal((await w.call('POST', '/gw/overview', { cookie: w.jar.a, headers: SAME })).status === 200, false);
+  } finally { w.close(); }
+});
+
+test('the scanner report: only the owner reads it, it is there with no findings, an old scan answers with nulls, and it is part of both downloads', async () => {
+  const w = await world();
+  try {
+    w.verified(w.a, 'a.example.org');
+    const scan = w.store.createScan(w.a, { domain: 'a.example.org', profile: 'web_api', timeoutSeconds: 600 }, Date.now());
+    const old = w.store.createScan(w.a, { domain: 'a.example.org', profile: 'web_api', timeoutSeconds: 600 }, Date.now());
+    w.store.saveFindings(scan.id, []);
+    w.store.saveReport(scan.id, '# Report\n\nTried /admin and /.env; both answered 404.', { toolCalls: 12, wallSeconds: 90 });
+    const mine = await w.call('GET', `/gw/api/scans/${scan.id}/report`, { cookie: w.jar.a });
+    assert.equal(mine.status, 200);
+    assert.deepEqual(mine.json, { report: '# Report\n\nTried /admin and /.env; both answered 404.', activity: { toolCalls: 12, wallSeconds: 90 } });
+    assert.deepEqual((await w.call('GET', `/gw/api/scans/${old.id}/report`, { cookie: w.jar.a })).json, { report: null, activity: null });
+    const other = await w.call('GET', `/gw/api/scans/${scan.id}/report`, { cookie: w.jar.b });
+    assert.equal(other.status, 404);
+    assert.deepEqual(other.json, (await w.call('GET', '/gw/api/scans/999999/report', { cookie: w.jar.b })).json, 'someone else\'s id and an unknown id answer alike');
+    assert.ok(!other.text.includes('admin'));
+    const md = await w.call('GET', `/gw/api/scans/${scan.id}/export`, { cookie: w.jar.a });
+    assert.match(md.text, /No findings were recorded\./);
+    assert.match(md.text, /Tried \/admin and \/\.env/);
+    assert.match(md.text, /12 commands and requests over 90 seconds/);
+    const js = JSON.parse((await w.call('GET', `/gw/api/scans/${scan.id}/export?format=json`, { cookie: w.jar.a })).text);
+    assert.match(js.scannerReport, /Tried \/admin/);
+    assert.equal((await w.call('POST', `/gw/api/scans/${scan.id}/report`, { cookie: w.jar.a, headers: SAME })).status === 200, false, 'read only');
   } finally { w.close(); }
 });

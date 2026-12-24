@@ -123,3 +123,49 @@ export function trendWords(points: readonly TrendPoint[]): string | null {
   const dir = last < first ? 'down from' : last > first ? 'up from' : 'the same as';
   return `High and critical findings over the last ${points.length} scans: ${points.map((p) => p.serious).join(', ')} (now ${last}, ${dir} ${first}).`;
 }
+
+// ---- the scanner's own report (plain text from the gateway; drawn from a few block types, never as HTML or a link) ----
+
+export type ReportBlock =
+  | { kind: 'heading'; level: 1 | 2 | 3; text: string }
+  | { kind: 'paragraph'; text: string }
+  | { kind: 'list'; items: string[] }
+  | { kind: 'code'; text: string };
+
+/** Take away the Markdown marks inside a line (asterisk emphasis, code ticks, a link becomes its text) so what is left is plain words. Underscores stay: they are in names such as DB_PASSWORD. */
+const unmark = (s: string) => s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`]{1,3}|~~/g, '').trim();
+
+/**
+ * The scanner's report as blocks: headings, paragraphs, bullet lists and code. The page shows each as text, so whatever the report contains (HTML,
+ * a link, a script) is shown as the characters it is. At most 2000 blocks.
+ */
+export function reportBlocks(text: string): ReportBlock[] {
+  const out: ReportBlock[] = [];
+  let para: string[] = [];
+  let list: string[] | null = null;
+  const flush = () => {
+    if (para.length) { out.push({ kind: 'paragraph', text: para.join(' ') }); para = []; }
+    if (list) { out.push({ kind: 'list', items: list }); list = null; }
+  };
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length && out.length < 2000; i++) {
+    const line = lines[i] ?? '';
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      flush();
+      const body: string[] = [];
+      for (i += 1; i < lines.length && !(lines[i] ?? '').trim().startsWith(fence[1] ?? '```'); i++) body.push(lines[i] ?? '');
+      out.push({ kind: 'code', text: body.join('\n') });
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (h) { flush(); const t = unmark(h[2] ?? ''); if (t) out.push({ kind: 'heading', level: Math.min(3, (h[1] ?? '#').length) as 1 | 2 | 3, text: t }); continue; }
+    const li = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (li) { if (para.length) { out.push({ kind: 'paragraph', text: para.join(' ') }); para = []; } (list ??= []).push(unmark(li[1] ?? '')); continue; }
+    if (line.trim() === '') { flush(); continue; }
+    if (list) { out.push({ kind: 'list', items: list }); list = null; }
+    para.push(unmark(line));
+  }
+  flush();
+  return out;
+}

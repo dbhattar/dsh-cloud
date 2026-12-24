@@ -8,7 +8,7 @@
 //    prefix from the sandbox accounts') and never leaves the gateway. Nobody else can reach the instance's port: it is on its own internal network.
 //  - The model token is issued for this instance alone and revoked when it is removed.
 //  - What the target and the model write is read here only as parsed JSON (the findings) and handed to scan-findings.js, which reduces it to plain, bounded
-//    text before it is stored. ARTEX's own Markdown report is not read at all.
+//    text before it is stored. ARTEX's own Markdown report is read as text and reduced the same way (scan-findings.js, sanitiseReport).
 import http from 'node:http';
 import { createHmac } from 'node:crypto';
 import { KINDS } from '../../common/kinds.js';
@@ -72,7 +72,7 @@ export class ArtexScanBackend {
         res.on('end', () => {
           let json = null;
           try { json = JSON.parse(Buffer.concat(chunks).toString()); } catch { /* not JSON */ }
-          resolve({ status: res.statusCode, json });
+          resolve({ status: res.statusCode, json, text: Buffer.concat(chunks).toString() });
         });
       });
       req.on('timeout', () => req.destroy(new Error(`${method} ${path} timed out`)));
@@ -170,7 +170,15 @@ export class ArtexScanBackend {
       if (r.status !== 200 || r.json === null) throw new Error(`ARTEX findings returned ${r.status}`);
       findings = r.json;
     }
-    return { counts: countsOf(task), findings };
+    // The report and the activity are best effort: a scan whose findings were read is not failed because ARTEX's report could not be.
+    let report = null;
+    let activity = null;
+    if (task?.id !== undefined) {
+      const tid = encodeURIComponent(String(task.id));
+      try { const r = await this.#api(id, 'GET', `/api/report?task_id=${tid}`); if (r.status === 200) report = r.text; } catch (e) { this.log(`scan ${scanId}: report not read: ${e.message}`); }
+      try { const r = await this.#api(id, 'GET', `/api/tasks/${tid}/outcome`); if (r.status === 200) activity = r.json; } catch (e) { this.log(`scan ${scanId}: outcome not read: ${e.message}`); }
+    }
+    return { counts: countsOf(task), findings, report, activity };
   }
 
   async stop(scanId) {

@@ -200,6 +200,10 @@ log(`final: status=${fin.status} reason=${fin.reason} counts=${JSON.stringify(fi
 const f = store.findingsOf(uid, scan.id) ?? [];
 log(`stored findings: ${f.length}`);
 for (const x of f) log(`  [${x.severity}] ${x.name} | class=${x.vulnclass} status=${x.status} verification=${x.verification} assets=${x.assets.length} evidenceChars=${x.evidence.length}`);
+// Only the shape of the stored report is printed (sizes and counts), never its text.
+const rep = store.reportOf(uid, scan.id);
+const repLines = rep?.report ? rep.report.split('\n') : [];
+log(`stored report: chars=${rep?.report?.length ?? 0} lines=${repLines.length} headings=${repLines.filter((l) => /^#{1,6}\s/.test(l)).length} bullets=${repLines.filter((l) => /^\s*[-*]\s/.test(l)).length} fences=${repLines.filter((l) => /^\s*```/.test(l)).length} activity=${JSON.stringify(rep?.activity)}`);
 const left = await runner.listScans();
 log(`instances left: ${left.length}`);
 const vols = await docker('volume', 'ls', '-q', '--filter', 'name=spk-live-v');
